@@ -82,7 +82,14 @@ Default secret configured via `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test`.
 
 ```powershell
 # Run unit & smoke tests
-.\mvnw.cmd test
+.\mvnw.cmd test -B
+
+# Run live integration & dispatch race tests (Neon test branch + Docker Redis 8 + Gemini)
+.\mvnw.cmd test -B '-Dgroups=live' '-Dsurefire.excludedGroups='
+.\mvnw.cmd test -B '-Dtest=LiveDispatchRaceIntegrationTest' '-Dgroups=live' '-Dsurefire.excludedGroups='
+
+# Run G2 load simulator (defaults: 200 orders, 100 moving riders, signed webhooks, SSE sample)
+node scripts/simulate_load.mjs --base-url http://localhost:8080 --orders 200 --riders 100 --ping-interval-ms 5000
 
 # Dev mode
 .\mvnw.cmd quarkus:dev
