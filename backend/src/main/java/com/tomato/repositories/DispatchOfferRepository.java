@@ -29,6 +29,32 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .getResultList();
     }
 
+    public record PendingOfferMeta(UUID orderId, UUID batchGroupId, double routeDetourKm, java.math.BigDecimal surgeMultiplier) {
+    }
+
+    public Optional<PendingOfferMeta> findPendingOfferMetaForRider(UUID offerId, UUID riderId, Instant now) {
+        return getEntityManager()
+                .createQuery("""
+                        SELECT d.orderId, d.batchGroupId, d.routeDetourKm, d.surgeMultiplier
+                        FROM DispatchOfferEntity d
+                        WHERE d.id = :offerId
+                          AND d.riderId = :riderId
+                          AND d.status = 'PENDING'
+                          AND d.expiresAt > :now
+                        """, Object[].class)
+                .setParameter("offerId", offerId)
+                .setParameter("riderId", riderId)
+                .setParameter("now", now)
+                .getResultStream()
+                .findFirst()
+                .map(row -> new PendingOfferMeta(
+                        (UUID) row[0],
+                        (UUID) row[1],
+                        row[2] != null ? ((Number) row[2]).doubleValue() : 0.0,
+                        row[3] != null ? (java.math.BigDecimal) row[3] : java.math.BigDecimal.ONE
+                ));
+    }
+
     public Optional<UUID> findPendingOrderIdForRider(UUID offerId, UUID riderId, Instant now) {
         return getEntityManager()
                 .createQuery("""
@@ -140,14 +166,19 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
 
     public boolean insertPendingOfferIfAbsent(DispatchOfferEntity offer) {
         int inserted = getEntityManager().createNativeStatement("""
-                        INSERT INTO dispatch_offers (id, order_id, rider_id, status, distance_km, expires_at, created_at)
-                        VALUES (:id, :orderId, :riderId, 'PENDING', :distanceKm, :expiresAt, :createdAt)
+                        INSERT INTO dispatch_offers
+                            (id, order_id, rider_id, status, distance_km, batch_group_id, route_detour_km, surge_multiplier, expires_at, created_at)
+                        VALUES
+                            (:id, :orderId, :riderId, 'PENDING', :distanceKm, :batchGroupId, :routeDetourKm, :surgeMultiplier, :expiresAt, :createdAt)
                         ON CONFLICT (order_id, rider_id) WHERE status = 'PENDING' DO NOTHING
                         """)
                 .setParameter("id", offer.id)
                 .setParameter("orderId", offer.orderId)
                 .setParameter("riderId", offer.riderId)
                 .setParameter("distanceKm", offer.distanceKm)
+                .setParameter("batchGroupId", offer.batchGroupId)
+                .setParameter("routeDetourKm", offer.routeDetourKm)
+                .setParameter("surgeMultiplier", offer.surgeMultiplier != null ? offer.surgeMultiplier : java.math.BigDecimal.ONE)
                 .setParameter("expiresAt", Timestamp.from(offer.expiresAt))
                 .setParameter("createdAt", Timestamp.from(offer.createdAt))
                 .execute();

@@ -15,6 +15,7 @@ import com.tomato.entities.OfferStatus;
 import com.tomato.entities.OrderStatus;
 import com.tomato.entities.PaymentStatus;
 import com.tomato.repositories.DispatchOfferRepository;
+import com.tomato.repositories.DispatchOfferRepository.PendingOfferMeta;
 import com.tomato.repositories.OrderRepository;
 import com.tomato.repositories.RiderRepository;
 import com.tomato.utils.EtaCalculator;
@@ -55,6 +56,9 @@ public class OfferService {
     DispatchQueueService queueService;
 
     @Inject
+    SurgeService surgeService;
+
+    @Inject
     TrackingHubService trackingHub;
 
     @Inject
@@ -66,7 +70,10 @@ public class OfferService {
     public RiderOffersResponse getActiveOffers(UUID riderId) {
         List<DispatchOfferEntity> entities = offerRepository.findActiveOffersForRider(riderId, Instant.now());
         List<RiderOfferItem> items = entities.stream()
-                .map(e -> new RiderOfferItem(e.id, e.orderId, e.status, e.distanceKm, e.expiresAt))
+                .map(e -> new RiderOfferItem(
+                        e.id, e.orderId, e.status, e.distanceKm, e.expiresAt,
+                        e.batchGroupId, e.routeDetourKm, e.surgeMultiplier, e.batchGroupId != null
+                ))
                 .toList();
         return new RiderOffersResponse(items);
     }
@@ -76,16 +83,17 @@ public class OfferService {
      * 1) Read-only check that offer is PENDING, owned by riderId, and unexpired.
      * 2) Lock/update `orders` FIRST (serializes all competing riders on 1 row — zero deadlocks).
      * 3) Atomically increment rider `active_orders` only if `< capacity`.
-     * 4) Mark winning offer ACCEPTED and cancel sibling pending offers.
+     * 4) Mark winning offer ACCEPTED, propagate batch_group_id if batched, and cancel sibling offers.
      */
     @Transactional
     public AcceptOfferResponse acceptOffer(UUID riderId, UUID offerId) {
         Instant now = Instant.now();
 
-        UUID orderId = offerRepository.findPendingOrderIdForRider(offerId, riderId, now)
+        PendingOfferMeta offerMeta = offerRepository.findPendingOfferMetaForRider(offerId, riderId, now)
                 .orElseThrow(() -> ApiException.conflict("OFFER_UNAVAILABLE", "Offer is expired, already handled, or does not belong to rider"));
+        UUID orderId = offerMeta.orderId();
 
-        if (!orderRepository.atomicAssignRider(orderId, riderId, now)) {
+        if (!orderRepository.atomicAssignRider(orderId, riderId, offerMeta.batchGroupId(), offerMeta.surgeMultiplier(), now)) {
             throw ApiException.conflict("ORDER_ALREADY_ASSIGNED", "Order is already assigned to another rider or no longer READY");
         }
 
@@ -97,6 +105,10 @@ public class OfferService {
             throw ApiException.conflict("OFFER_UNAVAILABLE", "Offer is expired, already handled, or does not belong to rider");
         }
 
+        if (offerMeta.batchGroupId() != null) {
+            orderRepository.assignBatchGroupToRiderActiveOrders(riderId, offerMeta.batchGroupId());
+        }
+
         offerRepository.cancelOtherPendingOffers(orderId, offerId, now);
 
         int activeOrders = riderRepository.findCapacityView(riderId)
@@ -105,7 +117,6 @@ public class OfferService {
 
         Optional<OrderRepository.OrderDispatchSummary> summary = orderRepository.findDispatchSummary(orderId);
 
-        // Sync Redis post-DB guard and warm active-order coords cache for zero-DB 5s pings.
         try {
             lua.eval(
                     RedisScripts.COMMIT_OFFER_ACCEPT,
@@ -123,10 +134,13 @@ public class OfferService {
                             Integer.toString(ASSIGNED_TTL_SECONDS)
                     )
             );
-            summary.ifPresent(o -> locationService.cacheActiveOrderCoords(
-                    riderId, orderId, OrderStatus.READY,
-                    o.pickupLat(), o.pickupLng(), o.dropoffLat(), o.dropoffLng()
-            ));
+            summary.ifPresent(o -> {
+                locationService.cacheActiveOrderCoords(
+                        riderId, orderId, OrderStatus.READY,
+                        o.pickupLat(), o.pickupLng(), o.dropoffLat(), o.dropoffLng()
+                );
+                surgeService.clearReadyDemand(orderId, o.pickupLat(), o.pickupLng());
+            });
         } catch (RuntimeException e) {
             LOG.warnf("Redis sync warning after accepting offer %s: %s", offerId, e.getMessage());
         }
@@ -167,7 +181,10 @@ public class OfferService {
                 "ACCEPTED",
                 activeOrders,
                 eta != null ? eta.etaSeconds() : null,
-                eta != null ? eta.etaAt() : null
+                eta != null ? eta.etaAt() : null,
+                offerMeta.batchGroupId(),
+                offerMeta.routeDetourKm(),
+                offerMeta.surgeMultiplier()
         );
     }
 

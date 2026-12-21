@@ -38,7 +38,13 @@ src/main/java/com/tomato/
 | `POST` | `/api/payments/webhook` | HMAC `X-Signature` | Idempotent; gates `PLACED → ACCEPTED` on `payment_status = SUCCEEDED` |
 | `POST` | `/api/support/ask` | Order participant / `ADMIN` | LangChain4j Gemini with compact prompt & real `@Tool` lookups + delay reason |
 | `GET` | `/api/support/delays` | `ADMIN` | Recent classified order delays for ops |
+| `GET` | `/api/ops/surge?lat=&lng=` | `ADMIN` | Live zone demand, available riders, and surge multiplier |
 | `POST` | `/api/eval/actors` | Public when `EVAL_MODE_ENABLED=true` | Provision eval riders, restaurants, customers with tokens |
+
+## Bonus Features
+- **Route Batching (2 orders / 1 rider)**: `RouteBatchingScorer` pairs a second `READY` order onto a rider holding 1 active order when pickup detour, dropoff alignment/bearing, and added detour minutes fit thresholds — linking both orders with a shared `batch_group_id`.
+- **Surge-Aware Assignment**: `SurgeService` tracks `READY` order demand per ~2.5 km geo cell in Redis (`surge:demand:{cell}` ZSET) vs. live riders in radius, computing `1.00x`–`2.00x` multipliers that boost compatible batching during spikes and persist on offers/orders.
+- **Rate Limiting**: `RateLimitFilter` enforces atomic 1-RTT Redis Lua fixed-window limits per route bucket (`auth` 20/min, `orders` 30/min, `location` 30/min, `support` 10/min, `default` 120/min), returning `429 RATE_LIMITED` + `Retry-After` + `X-RateLimit-*` headers (fails open on Redis blips; exempts `/q/health*`, `/docs*`, `/q/openapi*`, `/api/payments/webhook`, `/api/eval/*`).
 
 ## Realtime Tracking Protocol (SSE)
 

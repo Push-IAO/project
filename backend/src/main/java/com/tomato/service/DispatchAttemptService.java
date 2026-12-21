@@ -11,6 +11,10 @@ import com.tomato.repositories.DelayClassificationRepository;
 import com.tomato.repositories.DispatchOfferRepository;
 import com.tomato.repositories.OrderRepository;
 import com.tomato.utils.EtaCalculator;
+import com.tomato.utils.RouteBatchingScorer;
+import com.tomato.utils.RouteBatchingScorer.BatchEvaluation;
+import com.tomato.utils.RouteBatchingScorer.RouteLeg;
+import com.tomato.utils.SurgeCalculator;
 import com.tomato.utils.UuidV7;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.geo.GeoSearchArgs;
@@ -22,14 +26,18 @@ import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Separated transactional bean so DispatchWorkerService never bypasses the CDI @Transactional proxy
- * via self-invocation.
+ * Separated transactional bean so DispatchWorkerService never bypasses the CDI @Transactional proxy.
+ * Scores candidates using live surge multiplier and route-batching compatibility (2 orders per rider).
  */
 @ApplicationScoped
 public class DispatchAttemptService {
@@ -37,6 +45,18 @@ public class DispatchAttemptService {
     private static final Logger LOG = Logger.getLogger(DispatchAttemptService.class);
     private static final int TRIED_SET_TTL_SECONDS = 7_200;
     private static final int MAX_CANDIDATES_PER_RADIUS = 20;
+
+    private record ScoredCandidate(
+            UUID riderId,
+            String rawRiderId,
+            double distanceKm,
+            double effectiveScore,
+            boolean batched,
+            double detourKm,
+            UUID batchGroupId,
+            String stopSequence
+    ) {
+    }
 
     @Inject
     TomatoConfig config;
@@ -49,6 +69,9 @@ public class DispatchAttemptService {
 
     @Inject
     DispatchQueueService queueService;
+
+    @Inject
+    SurgeService surgeService;
 
     @Inject
     OrderRepository orderRepository;
@@ -76,10 +99,12 @@ public class DispatchAttemptService {
         long expiresAtMs = nowMs + (offerTtlSec * 1000L);
         Instant expiresAt = Instant.ofEpochMilli(expiresAtMs);
 
+        BigDecimal surgeMultiplier = surgeService.currentMultiplier(order.pickupLat(), order.pickupLng());
         Set<String> tried = redis.set(String.class).smembers(RedisKeys.dispatchTried(orderId));
+        RouteLeg candidateLeg = new RouteLeg(order.pickupLat(), order.pickupLng(), order.dropoffLat(), order.dropoffLng());
 
         for (double radiusKm : config.dispatch().radiiKm()) {
-            List<GeoValue<String>> candidates = redis.geo(String.class).geosearch(
+            List<GeoValue<String>> geoCandidates = redis.geo(String.class).geosearch(
                     RedisKeys.RIDERS_GEO,
                     new GeoSearchArgs<String>()
                             .fromCoordinate(order.pickupLng(), order.pickupLat())
@@ -88,10 +113,14 @@ public class DispatchAttemptService {
                             .withDistance()
                             .count(MAX_CANDIDATES_PER_RADIUS)
             );
-            if (candidates == null || candidates.isEmpty()) {
+            if (geoCandidates == null || geoCandidates.isEmpty()) {
                 continue;
             }
-            for (GeoValue<String> candidate : candidates) {
+
+            List<ScoredCandidate> preferred = new ArrayList<>(geoCandidates.size());
+            List<ScoredCandidate> incompatibleBusyFallback = new ArrayList<>();
+
+            for (GeoValue<String> candidate : geoCandidates) {
                 String rawRiderId = candidate.member();
                 if (tried != null && tried.contains(rawRiderId)) {
                     continue;
@@ -103,20 +132,69 @@ public class DispatchAttemptService {
                     continue;
                 }
 
+                Map<String, String> meta = redis.hash(String.class).hgetall(RedisKeys.riderMeta(riderId));
+                if (meta == null || meta.isEmpty() || !"1".equals(meta.get("online"))) {
+                    continue;
+                }
+                long lastSeenMs = parseLong(meta.get("last_seen_ms"), 0L);
+                int active = (int) parseLong(meta.get("active_orders"), 0L);
+                int cap = (int) parseLong(meta.get("capacity"), 0L);
+                if (lastSeenMs < cutoffMs || cap <= 0 || active >= cap) {
+                    continue;
+                }
+
+                double distanceKm = candidate.distance() != null && candidate.distance().isPresent()
+                        ? candidate.distance().getAsDouble()
+                        : EtaCalculator.haversineKm(order.pickupLat(), order.pickupLng(), order.dropoffLat(), order.dropoffLng());
+
+                if (active == 0) {
+                    double score = SurgeCalculator.effectiveCandidateScore(
+                            distanceKm, false, 0.0, surgeMultiplier, config.surge().batchBoostFactor());
+                    preferred.add(new ScoredCandidate(riderId, rawRiderId, distanceKm, score, false, 0.0, null, "P1->D1"));
+                    continue;
+                }
+
+                // Rider already has active order(s): evaluate route batching compatibility.
+                if (!config.batching().enabled()) {
+                    incompatibleBusyFallback.add(new ScoredCandidate(riderId, rawRiderId, distanceKm, distanceKm + 10.0, false, 0.0, null, "FALLBACK"));
+                    continue;
+                }
+
+                double riderLat = parseDouble(meta.get("lat"), order.pickupLat());
+                double riderLng = parseDouble(meta.get("lng"), order.pickupLng());
+                BatchEvaluation eval = evaluateBatchWithActiveOrder(riderId, riderLat, riderLng, candidateLeg);
+                if (eval != null && eval.compatible()) {
+                    double score = SurgeCalculator.effectiveCandidateScore(
+                            distanceKm, true, eval.detourKm(), surgeMultiplier, config.surge().batchBoostFactor());
+                    preferred.add(new ScoredCandidate(riderId, rawRiderId, distanceKm, score, true, eval.detourKm(), UuidV7.next(), eval.stopSequence()));
+                } else {
+                    double penaltyDetour = eval != null ? eval.detourKm() : 0.0;
+                    incompatibleBusyFallback.add(new ScoredCandidate(riderId, rawRiderId, distanceKm, distanceKm + 10.0 + penaltyDetour, false, penaltyDetour, null, "FALLBACK"));
+                }
+            }
+
+            preferred.sort(Comparator.comparingDouble(ScoredCandidate::effectiveScore));
+            incompatibleBusyFallback.sort(Comparator.comparingDouble(ScoredCandidate::effectiveScore));
+
+            List<ScoredCandidate> ordered = new ArrayList<>(preferred.size() + incompatibleBusyFallback.size());
+            ordered.addAll(preferred);
+            ordered.addAll(incompatibleBusyFallback);
+
+            for (ScoredCandidate best : ordered) {
                 UUID offerId = UuidV7.next();
-                String deadlineMember = RedisKeys.offerDeadlineMember(offerId, orderId, riderId);
+                String deadlineMember = RedisKeys.offerDeadlineMember(offerId, orderId, best.riderId());
 
                 Response reserved = lua.eval(
                         RedisScripts.RESERVE_RIDER_OFFER,
                         List.of(
                                 RedisKeys.dispatchAssigned(orderId),
-                                RedisKeys.riderMeta(riderId),
+                                RedisKeys.riderMeta(best.riderId()),
                                 RedisKeys.dispatchTried(orderId),
                                 RedisKeys.DISPATCH_OFFER_DEADLINES,
                                 RedisKeys.dispatchOffer(offerId)
                         ),
                         List.of(
-                                rawRiderId,
+                                best.rawRiderId(),
                                 Long.toString(nowMs),
                                 Long.toString(cutoffMs),
                                 Long.toString(expiresAtMs),
@@ -130,22 +208,21 @@ public class DispatchAttemptService {
                     continue;
                 }
 
-                double distanceKm = candidate.distance() != null && candidate.distance().isPresent()
-                        ? candidate.distance().getAsDouble()
-                        : EtaCalculator.haversineKm(order.pickupLat(), order.pickupLng(), order.dropoffLat(), order.dropoffLng());
-
                 DispatchOfferEntity offer = new DispatchOfferEntity();
                 offer.id = offerId;
                 offer.orderId = orderId;
-                offer.riderId = riderId;
+                offer.riderId = best.riderId();
                 offer.status = OfferStatus.PENDING;
-                offer.distanceKm = Math.round(distanceKm * 100.0) / 100.0;
+                offer.distanceKm = Math.round(best.distanceKm() * 100.0) / 100.0;
+                offer.batchGroupId = best.batchGroupId();
+                offer.routeDetourKm = best.detourKm();
+                offer.surgeMultiplier = surgeMultiplier;
                 offer.expiresAt = expiresAt;
                 offer.createdAt = now;
 
                 if (offerRepository.insertPendingOfferIfAbsent(offer)) {
-                    LOG.infof("Offered order %s to rider %s (offer=%s, dist=%.2fkm, ttl=%ds)",
-                            orderId, riderId, offerId, offer.distanceKm, offerTtlSec);
+                    LOG.infof("Offered order %s to rider %s (offer=%s, dist=%.2fkm, batched=%s, detour=%.2fkm, surge=%sx, ttl=%ds)",
+                            orderId, best.riderId(), offerId, offer.distanceKm, best.batched(), best.detourKm(), surgeMultiplier, offerTtlSec);
                     return;
                 }
                 redis.sortedSet(String.class).zrem(RedisKeys.DISPATCH_OFFER_DEADLINES, deadlineMember);
@@ -155,7 +232,6 @@ public class DispatchAttemptService {
 
         if (attempt < config.dispatch().maxAttempts()) {
             long backoffMs = Math.min(5_000L, 500L * attempt);
-            // Non-blocking retry via Redis ZSET promoted by the 1s scheduler sweep.
             queueService.scheduleRetry(orderId, attempt + 1, System.currentTimeMillis() + backoffMs);
         } else {
             queueService.sendToDlq(orderId, attempt, "no_eligible_rider");
@@ -167,6 +243,59 @@ public class DispatchAttemptService {
                     0.0,
                     now
             );
+        }
+    }
+
+    private BatchEvaluation evaluateBatchWithActiveOrder(UUID riderId, double riderLat, double riderLng, RouteLeg candidate) {
+        Map<String, String> activeCoords = redis.hash(String.class).hgetall(RedisKeys.riderActiveCoords(riderId));
+        if (activeCoords == null || activeCoords.isEmpty()) {
+            return null;
+        }
+        String firstEncoded = activeCoords.values().iterator().next();
+        String[] parts = firstEncoded.split("\\|");
+        if (parts.length != 5) {
+            return null;
+        }
+        try {
+            RouteLeg active = new RouteLeg(
+                    Double.parseDouble(parts[1]),
+                    Double.parseDouble(parts[2]),
+                    Double.parseDouble(parts[3]),
+                    Double.parseDouble(parts[4])
+            );
+            return RouteBatchingScorer.evaluate(
+                    riderLat, riderLng, active, candidate,
+                    config.batching().maxPickupDetourKm(),
+                    config.batching().maxDropoffDetourKm(),
+                    config.batching().minBearingCosine(),
+                    config.batching().maxDetourMinutes(),
+                    config.dispatch().avgSpeedKmh(),
+                    config.dispatch().roadFactor()
+            );
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static long parseLong(String raw, long fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static double parseDouble(String raw, double fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            return Double.parseDouble(raw);
+        } catch (NumberFormatException e) {
+            return fallback;
         }
     }
 }

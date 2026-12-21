@@ -74,6 +74,8 @@ public final class OrderDtos {
             UUID customer_id,
             UUID restaurant_id,
             UUID rider_id,
+            UUID batch_group_id,
+            BigDecimal surge_multiplier,
             double pickup_lat,
             double pickup_lng,
             double dropoff_lat,

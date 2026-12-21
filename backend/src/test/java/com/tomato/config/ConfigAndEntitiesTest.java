@@ -90,6 +90,9 @@ class ConfigAndEntitiesTest {
             @Override public PaymentsConfig payments() { return null; }
             @Override public EvalConfig eval() { return null; }
             @Override public DispatchConfig dispatch() { return null; }
+            @Override public BatchingConfig batching() { return null; }
+            @Override public SurgeConfig surge() { return null; }
+            @Override public RateLimitConfig rateLimit() { return null; }
         };
     }
 }

@@ -150,16 +150,44 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
 
     // Double-barrier guard: guarantees no two riders can ever be assigned to the same order.
     public boolean atomicAssignRider(UUID orderId, UUID riderId, Instant now) {
+        return atomicAssignRider(orderId, riderId, null, BigDecimal.ONE, now);
+    }
+
+    public boolean atomicAssignRider(UUID orderId, UUID riderId, UUID batchGroupId, BigDecimal surgeMultiplier, Instant now) {
         int updated = getEntityManager().createNativeStatement("""
                         UPDATE orders
-                        SET rider_id = :riderId, assigned_at = :now, updated_at = :now, version = version + 1
+                        SET rider_id = :riderId,
+                            batch_group_id = COALESCE(:batchGroupId, batch_group_id),
+                            surge_multiplier = :surgeMultiplier,
+                            assigned_at = :now,
+                            updated_at = :now,
+                            version = version + 1
                         WHERE id = :orderId AND rider_id IS NULL AND status = 'READY'
                         """)
                 .setParameter("riderId", riderId)
+                .setParameter("batchGroupId", batchGroupId)
+                .setParameter("surgeMultiplier", surgeMultiplier != null ? surgeMultiplier : BigDecimal.ONE)
                 .setParameter("orderId", orderId)
                 .setParameter("now", Timestamp.from(now))
                 .execute();
         return updated == 1;
+    }
+
+    // Propagates batch_group_id onto the rider's paired active order when a 2-order batch is accepted.
+    public int assignBatchGroupToRiderActiveOrders(UUID riderId, UUID batchGroupId) {
+        if (batchGroupId == null) {
+            return 0;
+        }
+        return getEntityManager().createNativeStatement("""
+                        UPDATE orders
+                        SET batch_group_id = :batchGroupId
+                        WHERE rider_id = :riderId
+                          AND status IN ('READY', 'PICKED_UP')
+                          AND batch_group_id IS NULL
+                        """)
+                .setParameter("batchGroupId", batchGroupId)
+                .setParameter("riderId", riderId)
+                .execute();
     }
 
     public boolean atomicMarkPaymentSucceeded(UUID orderId, Instant now) {

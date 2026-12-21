@@ -139,6 +139,9 @@ class DelayClassifierServiceTest {
             @Override public JwtConfig jwt() { return null; }
             @Override public PaymentsConfig payments() { return null; }
             @Override public EvalConfig eval() { return null; }
+            @Override public BatchingConfig batching() { return null; }
+            @Override public SurgeConfig surge() { return null; }
+            @Override public RateLimitConfig rateLimit() { return null; }
             @Override
             public DispatchConfig dispatch() {
                 return new DispatchConfig() {

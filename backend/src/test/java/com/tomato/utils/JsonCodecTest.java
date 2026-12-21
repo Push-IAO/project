@@ -28,7 +28,7 @@ class JsonCodecTest {
 
         OrderResponse order = new OrderResponse(
                 UUID.randomUUID(), OrderStatus.PLACED, new BigDecimal("25.50"), PaymentStatus.PENDING,
-                UUID.randomUUID(), UUID.randomUUID(), null,
+                UUID.randomUUID(), UUID.randomUUID(), null, null, BigDecimal.ONE,
                 12.97, 77.59, 12.99, 77.61,
                 List.of(), null, null, null, null,
                 Instant.now(), null, null, null, null, null, null, null, Instant.now()

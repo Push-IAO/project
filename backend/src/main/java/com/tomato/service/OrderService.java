@@ -92,6 +92,9 @@ public class OrderService {
     DispatchQueueService dispatchQueueService;
 
     @Inject
+    SurgeService surgeService;
+
+    @Inject
     TrackingHubService trackingHub;
 
     @Inject
@@ -289,6 +292,8 @@ public class OrderService {
             });
         } else if (to == OrderStatus.CANCELLED) {
             offerRepository.cancelAllPendingOffersForOrder(orderId, now);
+            double pLat = order.pickupLat, pLng = order.pickupLng;
+            runAfterCommit(() -> surgeService.clearReadyDemand(orderId, pLat, pLng));
             if (order.riderId != null) {
                 releaseRiderSlotAfterCommit(order.riderId, orderId);
             }
@@ -296,9 +301,13 @@ public class OrderService {
             releaseRiderSlotAfterCommit(order.riderId, orderId);
         }
 
-        // Enqueue READY orders to Redis Stream ONLY after transaction commits so worker reads committed state.
+        // Enqueue READY orders to Redis Stream and record zone demand ONLY after commit.
         if (to == OrderStatus.READY) {
-            runAfterCommit(() -> dispatchQueueService.enqueueOrder(orderId, 1));
+            double pLat = order.pickupLat, pLng = order.pickupLng;
+            runAfterCommit(() -> {
+                surgeService.recordReadyDemand(orderId, pLat, pLng);
+                dispatchQueueService.enqueueOrder(orderId, 1);
+            });
         }
 
         Optional<LiveRiderMeta> riderMeta = order.riderId != null
@@ -492,6 +501,8 @@ public class OrderService {
                 order.customerId,
                 order.restaurantId,
                 order.riderId,
+                order.batchGroupId,
+                order.surgeMultiplier != null ? order.surgeMultiplier : BigDecimal.ONE,
                 order.pickupLat,
                 order.pickupLng,
                 order.dropoffLat,

@@ -58,4 +58,12 @@ public final class RedisKeys {
     public static String offerDeadlineMember(UUID offerId, UUID orderId, UUID riderId) {
         return offerId + ":" + orderId + ":" + riderId;
     }
+
+    public static String surgeDemandCell(String cellKey) {
+        return "surge:demand:" + cellKey;
+    }
+
+    public static String rateLimit(String bucket, String subject) {
+        return "rl:" + bucket + ":" + subject;
+    }
 }

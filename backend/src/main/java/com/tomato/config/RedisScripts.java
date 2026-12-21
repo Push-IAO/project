@@ -108,6 +108,25 @@ public final class RedisScripts {
             return 1
             """;
 
+    /**
+     * Atomic fixed-window rate limiter in 1 RTT.
+     * KEYS: [1]=rl:{bucket}:{subject}
+     * ARGV: [1]=windowSeconds
+     * Returns: {currentCount, remainingTtlSeconds}
+     */
+    public static final String RATE_LIMIT_CHECK = """
+            local count = redis.call('INCR', KEYS[1])
+            if count == 1 then
+                redis.call('EXPIRE', KEYS[1], ARGV[1])
+            end
+            local ttl = redis.call('TTL', KEYS[1])
+            if ttl < 0 then
+                redis.call('EXPIRE', KEYS[1], ARGV[1])
+                ttl = tonumber(ARGV[1])
+            end
+            return {count, ttl}
+            """;
+
     private RedisScripts() {
     }
 }

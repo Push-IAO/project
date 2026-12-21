@@ -34,6 +34,12 @@ public class OrderEntity {
     @Column(name = "rider_id")
     public UUID riderId;
 
+    @Column(name = "batch_group_id")
+    public UUID batchGroupId;
+
+    @Column(name = "surge_multiplier", nullable = false, precision = 4, scale = 2)
+    public BigDecimal surgeMultiplier = BigDecimal.ONE;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     public OrderStatus status;

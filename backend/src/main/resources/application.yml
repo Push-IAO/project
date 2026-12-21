@@ -132,6 +132,27 @@ tomato:
     rider-stall-threshold-seconds: ${RIDER_STALL_THRESHOLD_SECONDS:60}
     transit-delay-multiplier: ${TRANSIT_DELAY_MULTIPLIER:1.5}
     worker-enabled: ${DISPATCH_WORKER_ENABLED:true}
+  batching:
+    enabled: ${BATCHING_ENABLED:true}
+    max-pickup-detour-km: ${BATCHING_MAX_PICKUP_DETOUR_KM:1.5}
+    max-dropoff-detour-km: ${BATCHING_MAX_DROPOFF_DETOUR_KM:3.0}
+    min-bearing-cosine: ${BATCHING_MIN_BEARING_COSINE:0.35}
+    max-detour-minutes: ${BATCHING_MAX_DETOUR_MINUTES:8.0}
+  surge:
+    enabled: ${SURGE_ENABLED:true}
+    cell-size-degrees: ${SURGE_CELL_SIZE_DEGREES:0.025}
+    demand-window-seconds: ${SURGE_DEMAND_WINDOW_SECONDS:300}
+    max-multiplier: ${SURGE_MAX_MULTIPLIER:2.0}
+    batch-boost-factor: ${SURGE_BATCH_BOOST_FACTOR:0.6}
+    zone-radius-km: ${SURGE_ZONE_RADIUS_KM:3.0}
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}
+    auth-limit: ${RATE_LIMIT_AUTH:20}
+    orders-limit: ${RATE_LIMIT_ORDERS:30}
+    location-limit: ${RATE_LIMIT_LOCATION:30}
+    support-limit: ${RATE_LIMIT_SUPPORT:10}
+    default-limit: ${RATE_LIMIT_DEFAULT:120}
 
 "%test":
   quarkus:
@@ -144,3 +165,5 @@ tomato:
   tomato:
     dispatch:
       worker-enabled: false
+    rate-limit:
+      enabled: false

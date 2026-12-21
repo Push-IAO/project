@@ -5,6 +5,7 @@ import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -38,8 +39,15 @@ public final class RiderDtos {
             UUID order_id,
             OfferStatus status,
             double distance_km,
-            Instant expires_at
+            Instant expires_at,
+            UUID batch_group_id,
+            double route_detour_km,
+            BigDecimal surge_multiplier,
+            boolean is_batched
     ) {
+        public RiderOfferItem(UUID offer_id, UUID order_id, OfferStatus status, double distance_km, Instant expires_at) {
+            this(offer_id, order_id, status, distance_km, expires_at, null, 0.0, BigDecimal.ONE, false);
+        }
     }
 
     public record RiderOffersResponse(List<RiderOfferItem> offers) {
@@ -52,7 +60,10 @@ public final class RiderDtos {
             String status,
             int active_orders,
             Long eta_seconds,
-            Instant eta_at
+            Instant eta_at,
+            UUID batch_group_id,
+            double route_detour_km,
+            BigDecimal surge_multiplier
     ) {
     }
 

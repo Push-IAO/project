@@ -16,6 +16,12 @@ public interface TomatoConfig {
 
     DispatchConfig dispatch();
 
+    BatchingConfig batching();
+
+    SurgeConfig surge();
+
+    RateLimitConfig rateLimit();
+
     interface JwtConfig {
         String secret();
         String issuer();
@@ -60,5 +66,50 @@ public interface TomatoConfig {
         double transitDelayMultiplier();
         @WithDefault("true")
         boolean workerEnabled();
+    }
+
+    interface BatchingConfig {
+        @WithDefault("true")
+        boolean enabled();
+        @WithDefault("1.5")
+        double maxPickupDetourKm();
+        @WithDefault("3.0")
+        double maxDropoffDetourKm();
+        @WithDefault("0.35")
+        double minBearingCosine();
+        @WithDefault("8.0")
+        double maxDetourMinutes();
+    }
+
+    interface SurgeConfig {
+        @WithDefault("true")
+        boolean enabled();
+        @WithDefault("0.025")
+        double cellSizeDegrees();
+        @WithDefault("300")
+        int demandWindowSeconds();
+        @WithDefault("2.0")
+        double maxMultiplier();
+        @WithDefault("0.6")
+        double batchBoostFactor();
+        @WithDefault("3.0")
+        double zoneRadiusKm();
+    }
+
+    interface RateLimitConfig {
+        @WithDefault("true")
+        boolean enabled();
+        @WithDefault("60")
+        int windowSeconds();
+        @WithDefault("20")
+        int authLimit();
+        @WithDefault("30")
+        int ordersLimit();
+        @WithDefault("30")
+        int locationLimit();
+        @WithDefault("10")
+        int supportLimit();
+        @WithDefault("120")
+        int defaultLimit();
     }
 }

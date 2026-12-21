@@ -31,6 +31,15 @@ public class DispatchOfferEntity {
     @Column(name = "distance_km", nullable = false)
     public double distanceKm;
 
+    @Column(name = "batch_group_id")
+    public UUID batchGroupId;
+
+    @Column(name = "route_detour_km", nullable = false)
+    public double routeDetourKm;
+
+    @Column(name = "surge_multiplier", nullable = false, precision = 4, scale = 2)
+    public java.math.BigDecimal surgeMultiplier = java.math.BigDecimal.ONE;
+
     @Column(name = "expires_at", nullable = false)
     public Instant expiresAt;
 
