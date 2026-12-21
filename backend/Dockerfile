@@ -9,8 +9,9 @@ COPY mvnw pom.xml ./
 COPY .mvn .mvn
 RUN chmod +x mvnw && ./mvnw dependency:go-offline -B
 
+ARG NATIVE_BUILD_XMX=4g
 COPY src src
-RUN ./mvnw package -Dnative -DskipTests -Dquarkus.native.native-image-xmx=4g -B
+RUN ./mvnw package -Dnative -DskipTests -Dquarkus.native.native-image-xmx=${NATIVE_BUILD_XMX} -B
 
 FROM quay.io/quarkus/ubi10-quarkus-micro-image:2.0
 WORKDIR /work/
@@ -23,4 +24,4 @@ ENV QUARKUS_HTTP_HOST=0.0.0.0
 EXPOSE 8080
 USER 1001
 
-ENTRYPOINT ["./application", "-Dquarkus.http.host=0.0.0.0"]
+ENTRYPOINT ["./application", "-Dquarkus.http.host=0.0.0.0", "-Dio.netty.maxDirectMemory=67108864"]

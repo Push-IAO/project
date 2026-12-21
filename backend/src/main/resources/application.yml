@@ -6,6 +6,12 @@ quarkus:
     cors:
       enabled: true
       origins: ${CORS_ORIGINS:*}
+    # Compress JSON responses >= 1KB (text/event-stream intentionally excluded for unbuffered SSE)
+    enable-compression: true
+    compress-media-types: application/json,text/plain,text/css,application/javascript
+    compression-content-size-threshold: 1024
+    so-reuse-port: true
+    idle-timeout: 60S
 
   # OpenAPI docs at /docs
   swagger-ui:
@@ -15,11 +21,15 @@ quarkus:
     info-title: Tomato Dispatch API
     info-version: 1.0.0
 
-  # Native image runtime memory ceiling (fits 512MB Render instances)
+  # Native image optimization (fits 512MB Render instances)
   native:
-    additional-build-args: -R:MaxHeapSize=256m
+    march: ${NATIVE_MARCH:compatibility}
+    additional-build-args:
+      - -O3
+      - -R:MaxHeapSize=256m
+      - -R:MinHeapSize=64m
 
-  # PostgreSQL (Neon)
+  # PostgreSQL (Neon) — Agroal pool + pgjdbc batch rewriting & PgBouncer safety
   datasource:
     db-kind: postgresql
     active: ${DB_ACTIVE:false}
@@ -27,23 +37,59 @@ quarkus:
     password: ${DATABASE_PASSWORD:postgres}
     jdbc:
       url: ${JDBC_DATABASE_URL:jdbc:postgresql://localhost:5432/tomato?sslmode=require}
-      max-size: ${DB_POOL_MAX:15}
       min-size: ${DB_POOL_MIN:2}
+      max-size: ${DB_POOL_MAX:15}
+      initial-size: ${DB_POOL_MIN:2}
+      acquisition-timeout: 5S
+      max-lifetime: 25M
+      idle-removal-interval: 2M
+      background-validation-interval: 1M
+      additional-jdbc-properties:
+        reWriteBatchedInserts: "true"
+        prepareThreshold: ${PG_PREPARE_THRESHOLD:0}
+        tcpKeepAlive: "true"
+        connectTimeout: "10"
+        socketTimeout: "30"
 
   # Flyway migrations (enabled once schema migrations are added; use unpooled Neon URL for migrations)
   flyway:
     migrate-at-start: ${FLYWAY_MIGRATE_AT_START:false}
     baseline-on-migrate: true
 
-  # Hibernate ORM (Quarkus 4 uses schema-management.strategy)
+  # Hibernate ORM (Quarkus 4 uses schema-management.strategy) — JDBC batching tuned
   hibernate-orm:
     schema-management:
       strategy: none
+    statistics: false
+    log:
+      sql: false
+    jdbc:
+      statement-batch-size: ${DB_BATCH_SIZE:50}
+      statement-fetch-size: ${DB_FETCH_SIZE:100}
+    unsupported-properties:
+      "hibernate.order_inserts": "true"
+      "hibernate.order_updates": "true"
+      "hibernate.jdbc.batch_versioned_data": "true"
 
-  # Redis (Render Redis service or local Docker)
+  # Redis client pooling (sized for concurrent 5s location pings + dispatch + SSE)
   redis:
     hosts: ${REDIS_URL:redis://localhost:6379}
     password: ${REDIS_PASSWORD:}
+    max-pool-size: ${REDIS_MAX_POOL_SIZE:24}
+    max-pool-waiting: ${REDIS_MAX_POOL_WAITING:256}
+    pool-recycle-timeout: 60S
+    timeout: 5S
+    reconnect-attempts: 10
+    reconnect-interval: 1S
+
+  # Jackson serialization defaults
+  jackson:
+    write-dates-as-timestamps: false
+    fail-on-unknown-properties: false
+
+  # Logging ceiling (avoid DEBUG allocation overhead in prod)
+  log:
+    level: ${LOG_LEVEL:INFO}
 
   # LangChain4j - Google AI Gemini
   langchain4j:
