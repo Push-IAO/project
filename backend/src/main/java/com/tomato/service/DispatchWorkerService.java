@@ -26,11 +26,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Background consumer reading Redis Stream `dispatch:orders` and promoting delayed retries /
- * expired 30s offers on a 1s sweep without stalling the stream consumer thread.
+ * Background consumer reading Redis Stream `dispatch:orders` using a bounded pool of virtual threads,
+ * with graceful shutdown so EntityManagerFactory never closes out from under an in-flight attempt.
  */
 @ApplicationScoped
 public class DispatchWorkerService {
@@ -38,8 +40,10 @@ public class DispatchWorkerService {
     private static final Logger LOG = Logger.getLogger(DispatchWorkerService.class);
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final String consumerName = "worker-" + UUID.randomUUID().toString().substring(0, 8);
-    private ExecutorService workerExecutor;
+    private final String consumerPrefix = "worker-" + UUID.randomUUID().toString().substring(0, 8);
+    private ExecutorService pollerExecutor;
+    private ExecutorService taskExecutor;
+    private Semaphore concurrencyLimit;
 
     @Inject
     TomatoConfig config;
@@ -60,19 +64,28 @@ public class DispatchWorkerService {
         if (!config.dispatch().workerEnabled()) {
             return;
         }
+        int concurrency = Math.max(1, config.dispatch().workerConcurrency());
         running.set(true);
-        workerExecutor = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "tomato-dispatch-worker");
+        concurrencyLimit = new Semaphore(concurrency);
+        taskExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        pollerExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "tomato-dispatch-poller");
             t.setDaemon(true);
             return t;
         });
-        workerExecutor.submit(this::consumeLoop);
+        pollerExecutor.submit(this::consumeLoop);
     }
 
     void onStop(@Observes ShutdownEvent event) {
         running.set(false);
-        if (workerExecutor != null) {
-            workerExecutor.shutdownNow();
+        if (pollerExecutor != null) {
+            pollerExecutor.shutdownNow();
+            awaitQuietly(pollerExecutor, 2);
+        }
+        if (taskExecutor != null) {
+            taskExecutor.shutdown();
+            awaitQuietly(taskExecutor, 3);
+            taskExecutor.shutdownNow();
         }
     }
 
@@ -82,7 +95,7 @@ public class DispatchWorkerService {
             try {
                 List<StreamMessage<String, String, String>> messages = redis.stream(String.class).xreadgroup(
                         RedisKeys.DISPATCH_GROUP,
-                        consumerName,
+                        consumerPrefix,
                         Map.of(RedisKeys.DISPATCH_STREAM, ">"),
                         new XReadGroupArgs().count(10).block(Duration.ofSeconds(1))
                 );
@@ -90,8 +103,21 @@ public class DispatchWorkerService {
                     continue;
                 }
                 for (StreamMessage<String, String, String> msg : messages) {
-                    processMessage(msg);
+                    if (!running.get()) {
+                        break;
+                    }
+                    concurrencyLimit.acquire();
+                    taskExecutor.submit(() -> {
+                        try {
+                            processMessage(msg);
+                        } finally {
+                            concurrencyLimit.release();
+                        }
+                    });
                 }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
             } catch (RuntimeException e) {
                 if (!running.get()) {
                     break;
@@ -103,6 +129,9 @@ public class DispatchWorkerService {
     }
 
     void processMessage(StreamMessage<String, String, String> msg) {
+        if (!running.get()) {
+            return;
+        }
         Map<String, String> payload = msg.payload();
         String rawOrderId = payload.get("order_id");
         int attempt = parseInt(payload.get("attempt"), 1);
@@ -120,9 +149,11 @@ public class DispatchWorkerService {
         }
 
         try {
-            // Calls separate CDI bean so @Transactional executes cleanly.
             attemptService.dispatchOrder(orderId, attempt);
         } catch (RuntimeException e) {
+            if (!running.get() || isShutdownError(e)) {
+                return;
+            }
             LOG.errorf(e, "Failed dispatching order %s (attempt %d)", orderId, attempt);
             if (attempt < config.dispatch().maxAttempts()) {
                 queueService.scheduleRetry(orderId, attempt + 1, System.currentTimeMillis() + 1_000L);
@@ -130,15 +161,16 @@ public class DispatchWorkerService {
                 queueService.sendToDlq(orderId, attempt, "exception:" + e.getMessage());
             }
         } finally {
-            ack(msg.id());
+            if (running.get()) {
+                ack(msg.id());
+            }
         }
     }
 
-    // Sweeps expired 30s offers and promotes due delayed retries every second.
     @Scheduled(every = "1s")
     @Transactional
     public void sweepExpiredOffersAndRetries() {
-        if (!config.dispatch().workerEnabled()) {
+        if (!config.dispatch().workerEnabled() || !running.get()) {
             return;
         }
         long nowMs = System.currentTimeMillis();
@@ -152,7 +184,9 @@ public class DispatchWorkerService {
             dueRetries = redis.sortedSet(String.class)
                     .zrangebyscore(RedisKeys.DISPATCH_RETRY_ZSET, ScoreRange.from(Double.NEGATIVE_INFINITY, (double) nowMs));
         } catch (RuntimeException e) {
-            LOG.warnf("Retry queue sweep error: %s", e.getMessage());
+            if (running.get()) {
+                LOG.warnf("Retry queue sweep error: %s", e.getMessage());
+            }
             return;
         }
         if (dueRetries == null || dueRetries.isEmpty()) {
@@ -183,7 +217,9 @@ public class DispatchWorkerService {
             due = redis.sortedSet(String.class)
                     .zrangebyscore(RedisKeys.DISPATCH_OFFER_DEADLINES, ScoreRange.from(Double.NEGATIVE_INFINITY, (double) nowMs));
         } catch (RuntimeException e) {
-            LOG.warnf("Offer expiry sweep error: %s", e.getMessage());
+            if (running.get()) {
+                LOG.warnf("Offer expiry sweep error: %s", e.getMessage());
+            }
             return;
         }
         if (due == null || due.isEmpty()) {
@@ -205,9 +241,11 @@ public class DispatchWorkerService {
             try {
                 UUID offerId = UUID.fromString(parts[0]);
                 UUID orderId = UUID.fromString(parts[1]);
+                UUID riderId = UUID.fromString(parts[2]);
                 expiredOfferIds.add(offerId);
                 offerKeysToDelete.add(RedisKeys.dispatchOffer(offerId));
                 ordersToRetry.add(orderId);
+                redis.set(String.class).srem(RedisKeys.riderPendingOffers(riderId), offerId.toString());
             } catch (IllegalArgumentException ignored) {
             }
         }
@@ -233,7 +271,32 @@ public class DispatchWorkerService {
         try {
             redis.stream(String.class).xack(RedisKeys.DISPATCH_STREAM, RedisKeys.DISPATCH_GROUP, messageId);
         } catch (RuntimeException e) {
-            LOG.warnf("Failed to XACK dispatch message %s: %s", messageId, e.getMessage());
+            if (running.get() && !isShutdownError(e)) {
+                LOG.warnf("Failed to XACK dispatch message %s: %s", messageId, e.getMessage());
+            }
+        }
+    }
+
+    private static boolean isShutdownError(Throwable e) {
+        Throwable curr = e;
+        while (curr != null) {
+            if (curr instanceof InterruptedException) {
+                return true;
+            }
+            String msg = curr.getMessage();
+            if (msg != null && msg.contains("EntityManagerFactory is closed")) {
+                return true;
+            }
+            curr = curr.getCause();
+        }
+        return false;
+    }
+
+    private static void awaitQuietly(ExecutorService exec, long seconds) {
+        try {
+            exec.awaitTermination(seconds, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

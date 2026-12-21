@@ -105,6 +105,42 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .findFirst();
     }
 
+    public record OfferRiderRef(UUID offerId, UUID riderId) {
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<OfferRiderRef> cancelOtherPendingOffersReturningRefs(UUID orderId, UUID acceptedOfferId, Instant now) {
+        List<Object[]> rows = getEntityManager().createNativeQuery("""
+                        UPDATE dispatch_offers
+                        SET status = 'CANCELLED', responded_at = :now
+                        WHERE order_id = :orderId AND id <> :acceptedOfferId AND status = 'PENDING'
+                        RETURNING id, rider_id
+                        """)
+                .setParameter("orderId", orderId)
+                .setParameter("acceptedOfferId", acceptedOfferId)
+                .setParameter("now", Timestamp.from(now))
+                .getResultList();
+        return rows.stream()
+                .map(r -> new OfferRiderRef((UUID) r[0], (UUID) r[1]))
+                .toList();
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<OfferRiderRef> cancelAllPendingOffersReturningRefs(UUID orderId, Instant now) {
+        List<Object[]> rows = getEntityManager().createNativeQuery("""
+                        UPDATE dispatch_offers
+                        SET status = 'CANCELLED', responded_at = :now
+                        WHERE order_id = :orderId AND status = 'PENDING'
+                        RETURNING id, rider_id
+                        """)
+                .setParameter("orderId", orderId)
+                .setParameter("now", Timestamp.from(now))
+                .getResultList();
+        return rows.stream()
+                .map(r -> new OfferRiderRef((UUID) r[0], (UUID) r[1]))
+                .toList();
+    }
+
     public int cancelOtherPendingOffers(UUID orderId, UUID acceptedOfferId, Instant now) {
         return getEntityManager().createNativeStatement("""
                         UPDATE dispatch_offers

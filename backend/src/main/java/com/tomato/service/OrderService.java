@@ -291,9 +291,19 @@ public class OrderService {
                 }
             });
         } else if (to == OrderStatus.CANCELLED) {
-            offerRepository.cancelAllPendingOffersForOrder(orderId, now);
+            List<DispatchOfferRepository.OfferRiderRef> affectedOffers =
+                    offerRepository.cancelAllPendingOffersReturningRefs(orderId, now);
             double pLat = order.pickupLat, pLng = order.pickupLng;
-            runAfterCommit(() -> surgeService.clearReadyDemand(orderId, pLat, pLng));
+            runAfterCommit(() -> {
+                surgeService.clearReadyDemand(orderId, pLat, pLng);
+                for (DispatchOfferRepository.OfferRiderRef ref : affectedOffers) {
+                    try {
+                        redis.set(String.class).srem(RedisKeys.riderPendingOffers(ref.riderId()), ref.offerId().toString());
+                    } catch (RuntimeException e) {
+                        LOG.warnf("Failed removing cancelled offer %s from rider %s cache: %s", ref.offerId(), ref.riderId(), e.getMessage());
+                    }
+                }
+            });
             if (order.riderId != null) {
                 releaseRiderSlotAfterCommit(order.riderId, orderId);
             }

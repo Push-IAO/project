@@ -8,6 +8,7 @@ import com.tomato.dtos.RiderDtos.RiderOffersResponse;
 import com.tomato.filter.CurrentActor;
 import com.tomato.service.OfferService;
 import com.tomato.service.RiderLocationService;
+import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
@@ -41,6 +42,7 @@ public class RiderController {
 
     @POST
     @Path("/{id}/location")
+    @RunOnVirtualThread
     @Consumes(MediaType.APPLICATION_JSON)
     @RolesAllowed({"RIDER", "ADMIN"})
     @Operation(summary = "Ingest high-frequency rider GPS location ping into Redis GEO")
@@ -54,6 +56,7 @@ public class RiderController {
 
     @GET
     @Path("/{id}/offers")
+    @RunOnVirtualThread
     @RolesAllowed({"RIDER", "ADMIN"})
     @Operation(summary = "List active unexpired dispatch offers for a rider")
     public RiderOffersResponse listOffers(@PathParam("id") UUID id) {
@@ -63,6 +66,7 @@ public class RiderController {
 
     @POST
     @Path("/{id}/offers/{offerId}/accept")
+    @RunOnVirtualThread
     @RolesAllowed({"RIDER", "ADMIN"})
     @Operation(summary = "Atomically accept a dispatch offer within capacity and 30s TTL")
     public AcceptOfferResponse acceptOffer(
@@ -75,6 +79,7 @@ public class RiderController {
 
     @POST
     @Path("/{id}/offers/{offerId}/decline")
+    @RunOnVirtualThread
     @RolesAllowed({"RIDER", "ADMIN"})
     @Operation(summary = "Decline an active dispatch offer and re-enqueue the order")
     public DeclineOfferResponse declineOffer(

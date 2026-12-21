@@ -5,9 +5,9 @@ import com.tomato.config.TomatoConfig;
 import com.tomato.dtos.OrderDtos.OrderTrackingEvent;
 import com.tomato.dtos.PaymentDtos.PaymentWebhookAck;
 import com.tomato.dtos.PaymentDtos.PaymentWebhookEvent;
-import com.tomato.entities.OrderEntity;
 import com.tomato.entities.PaymentStatus;
 import com.tomato.repositories.OrderRepository;
+import com.tomato.repositories.OrderRepository.OrderPaymentView;
 import com.tomato.repositories.PaymentEventRepository;
 import com.tomato.utils.HmacVerifier;
 import com.tomato.utils.JsonCodec;
@@ -15,13 +15,17 @@ import com.tomato.utils.UuidV7;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
-import jakarta.transaction.Transactional.TxType;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Single-transaction payment webhook processor (no nested REQUIRES_NEW holds).
+ * Commits audit rows cleanly even when throwing ApiException on invalid/mismatched events.
+ */
 @ApplicationScoped
 public class PaymentWebhookService {
 
@@ -58,86 +62,70 @@ public class PaymentWebhookService {
             throw ApiException.badRequest("INVALID_WEBHOOK_PAYLOAD", "Webhook event must include id and type");
         }
 
+        String payloadJson = new String(rawBody, StandardCharsets.UTF_8);
+        Outcome outcome = processInSingleTx(event, verification.timestamp(), payloadJson, now);
+        if (outcome.trackingEvent() != null) {
+            trackingHub.publish(outcome.trackingEvent());
+        }
+        return outcome.ack();
+    }
+
+    private record Outcome(PaymentWebhookAck ack, OrderTrackingEvent trackingEvent) {
+    }
+
+    // dontRollbackOn=ApiException commits the single payment_events audit insert while zero order mutations happen on error paths.
+    @Transactional(dontRollbackOn = ApiException.class)
+    Outcome processInSingleTx(PaymentWebhookEvent event, long sigTimestamp, String payloadJson, Instant now) {
         UUID orderId = event.data() != null ? event.data().order_id() : null;
         BigDecimal amount = event.data() != null ? event.data().amount() : null;
-        String payloadJson = new String(rawBody, StandardCharsets.UTF_8);
 
-        // Check order existence before inserting FK column so unknown order_ids still keep an audit row and return 404.
-        UUID fkOrderId = orderId;
-        boolean orderMissing = false;
-        if (orderId != null && orderRepository.count("id = ?1", orderId) == 0) {
-            fkOrderId = null;
-            orderMissing = true;
+        boolean isSucceeded = "payment.succeeded".equals(event.type());
+        Optional<OrderPaymentView> orderOpt = (orderId != null) ? orderRepository.findPaymentView(orderId) : Optional.empty();
+        UUID fkOrderId = orderOpt.isPresent() ? orderId : null;
+
+        String finalStatus;
+        ApiException errorToThrow = null;
+
+        if (!isSucceeded) {
+            finalStatus = "IGNORED";
+        } else if (orderId == null || amount == null) {
+            finalStatus = "INVALID_DATA";
+            errorToThrow = ApiException.badRequest("INVALID_PAYMENT_DATA", "payment.succeeded requires data.order_id and data.amount");
+        } else if (orderOpt.isEmpty()) {
+            finalStatus = "ORDER_NOT_FOUND";
+            errorToThrow = ApiException.notFound("ORDER_NOT_FOUND", "Order not found for payment webhook");
+        } else if (amount.compareTo(orderOpt.get().total()) != 0) {
+            finalStatus = "AMOUNT_MISMATCH";
+            errorToThrow = ApiException.conflict("AMOUNT_MISMATCH",
+                    "Payment amount " + amount + " does not match order total " + orderOpt.get().total());
+        } else {
+            finalStatus = "PROCESSED";
         }
 
-        // Commit audit row in its own transaction so rejected events keep their audit trail.
-        boolean inserted = recordReceivedEvent(event.id(), event.type(), fkOrderId, amount, verification.timestamp(), payloadJson, now);
+        // Single INSERT writes final status directly (no follow-up UPDATE payment_events needed).
+        boolean inserted = paymentEventRepository.insertIfAbsent(
+                UuidV7.next(), event.id(), event.type(), fkOrderId, amount, sigTimestamp, payloadJson, finalStatus, now
+        );
         if (!inserted) {
-            return new PaymentWebhookAck(true, true, event.id(), "DUPLICATE");
+            return new Outcome(new PaymentWebhookAck(true, true, event.id(), "DUPLICATE"), null);
         }
 
-        if (!"payment.succeeded".equals(event.type())) {
-            markAuditStatus(event.id(), "IGNORED");
-            return new PaymentWebhookAck(true, false, event.id(), "IGNORED");
+        if (errorToThrow != null) {
+            throw errorToThrow;
+        }
+        if (!isSucceeded) {
+            return new Outcome(new PaymentWebhookAck(true, false, event.id(), "IGNORED"), null);
         }
 
-        if (orderId == null || amount == null) {
-            markAuditStatus(event.id(), "INVALID_DATA");
-            throw ApiException.badRequest("INVALID_PAYMENT_DATA", "payment.succeeded requires data.order_id and data.amount");
+        OrderPaymentView order = orderOpt.get();
+        if (order.paymentStatus() != PaymentStatus.SUCCEEDED) {
+            orderRepository.atomicMarkPaymentSucceeded(order.id(), now);
         }
 
-        if (orderMissing) {
-            markAuditStatus(event.id(), "ORDER_NOT_FOUND");
-            throw ApiException.notFound("ORDER_NOT_FOUND", "Order not found for payment webhook");
-        }
-
-        OrderTrackingEvent trackingEvent = applyPaymentSuccess(event.id(), orderId, amount, now);
-        trackingHub.publish(trackingEvent);
-        return new PaymentWebhookAck(true, false, event.id(), "PROCESSED");
-    }
-
-    @Transactional(TxType.REQUIRES_NEW)
-    boolean recordReceivedEvent(
-            String eventId, String eventType, UUID orderId, BigDecimal amount,
-            long sigTimestamp, String payloadJson, Instant now
-    ) {
-        return paymentEventRepository.insertIfAbsent(
-                UuidV7.next(), eventId, eventType, orderId, amount, sigTimestamp, payloadJson, "RECEIVED", now
+        OrderTrackingEvent tracking = new OrderTrackingEvent(
+                "status", order.id(), order.status(), PaymentStatus.SUCCEEDED,
+                order.riderId(), null, null, null, null, null, now
         );
-    }
-
-    @Transactional(TxType.REQUIRES_NEW)
-    void markAuditStatus(String eventId, String status) {
-        paymentEventRepository.updateStatusByEventId(eventId, status);
-    }
-
-    @Transactional
-    OrderTrackingEvent applyPaymentSuccess(String eventId, UUID orderId, BigDecimal amount, Instant now) {
-        OrderEntity order = orderRepository.findByIdOptional(orderId).orElse(null);
-        if (order == null) {
-            markAuditStatus(eventId, "ORDER_NOT_FOUND");
-            throw ApiException.notFound("ORDER_NOT_FOUND", "Order not found for payment webhook");
-        }
-        if (amount.compareTo(order.total) != 0) {
-            markAuditStatus(eventId, "AMOUNT_MISMATCH");
-            throw ApiException.conflict("AMOUNT_MISMATCH",
-                    "Payment amount " + amount + " does not match order total " + order.total);
-        }
-        orderRepository.atomicMarkPaymentSucceeded(orderId, now);
-        paymentEventRepository.updateStatusByEventId(eventId, "PROCESSED");
-
-        return new OrderTrackingEvent(
-                "status",
-                order.id,
-                order.status,
-                PaymentStatus.SUCCEEDED,
-                order.riderId,
-                null,
-                null,
-                null,
-                null,
-                null,
-                now
-        );
+        return new Outcome(new PaymentWebhookAck(true, false, event.id(), "PROCESSED"), tracking);
     }
 }

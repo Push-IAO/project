@@ -8,6 +8,7 @@ import com.tomato.filter.CurrentActor;
 import com.tomato.service.OrderService;
 import com.tomato.service.OrderService.CreateOrderOutcome;
 import com.tomato.service.TrackingHubService;
+import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
@@ -45,6 +46,7 @@ public class OrderController {
     CurrentActor currentActor;
 
     @POST
+    @RunOnVirtualThread
     @Consumes(MediaType.APPLICATION_JSON)
     @RolesAllowed({"CUSTOMER", "ADMIN"})
     @Operation(summary = "Create an order idempotently using the Idempotency-Key header")
@@ -68,6 +70,7 @@ public class OrderController {
 
     @GET
     @Path("/{id}")
+    @RunOnVirtualThread
     @RolesAllowed({"CUSTOMER", "RESTAURANT", "RIDER", "ADMIN"})
     @Operation(summary = "Get order details, payment status, live rider location, and ETA")
     public OrderResponse getOrder(@PathParam("id") UUID id) {
@@ -76,6 +79,7 @@ public class OrderController {
 
     @POST
     @Path("/{id}/status")
+    @RunOnVirtualThread
     @Consumes(MediaType.APPLICATION_JSON)
     @RolesAllowed({"CUSTOMER", "RESTAURANT", "RIDER", "ADMIN"})
     @Operation(summary = "Transition order status through the strict lifecycle state machine")

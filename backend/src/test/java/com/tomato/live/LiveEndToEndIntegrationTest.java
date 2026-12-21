@@ -551,14 +551,14 @@ class LiveEndToEndIntegrationTest {
         assertEquals(1, wins.get(), "Exactly 1 rider must win concurrent accept");
         assertEquals(2, conflicts.get(), "Other 2 riders must receive 409 conflict");
 
-        // Test offline eviction sweep: backdate heartbeat score > 4s ago (profile override).
+        // Test offline eviction sweep: backdate heartbeat score > 20s ago (profile override).
         String testRiderId = rIds.get(0);
         given().header("Authorization", "Bearer " + rToks.get(0)).contentType(ContentType.JSON)
                 .body(Map.of("lat", 12.9716, "lng", 77.5946))
                 .when().post("/api/riders/" + testRiderId + "/location")
                 .then().statusCode(200);
 
-        long staleMs = System.currentTimeMillis() - 10_000L;
+        long staleMs = System.currentTimeMillis() - 25_000L;
         redis.sortedSet(String.class).zadd(RedisKeys.RIDERS_HEARTBEAT, staleMs, testRiderId);
         redis.hash(String.class).hset(RedisKeys.riderMeta(UUID.fromString(testRiderId)), "last_seen_ms", Long.toString(staleMs));
         locationService.sweepOfflineRiders();

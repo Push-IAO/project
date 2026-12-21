@@ -47,6 +47,10 @@ public final class RedisKeys {
         return "rider:active_coords:" + riderId;
     }
 
+    public static String riderPendingOffers(UUID riderId) {
+        return "rider:pending_offers:" + riderId;
+    }
+
     public static String idempotencyOrder(UUID actorId, String key) {
         return "idem:order:" + actorId + ":" + key;
     }

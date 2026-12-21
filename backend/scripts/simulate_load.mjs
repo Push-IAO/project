@@ -104,7 +104,16 @@ function signWebhook(secret, rawBody) {
 
 async function httpJson(bucket, url, init = {}) {
   const start = performance.now();
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetch(url, init);
+  } catch (err) {
+    const elapsed = performance.now() - start;
+    if (bucket && latencies[bucket]) {
+      latencies[bucket].push(elapsed);
+    }
+    return { status: 0, ok: false, json: null, text: err?.cause?.message || err.message || "fetch failed" };
+  }
   const elapsed = performance.now() - start;
   if (bucket && latencies[bucket]) {
     latencies[bucket].push(elapsed);
@@ -224,8 +233,11 @@ async function main() {
 
   // 3) Start background moving rider loop (pings + polling /offers + accepting + delivering)
   const stopController = new AbortController();
+  let ordersDone = false;
+  let lastPingAt = Date.now();
   const riderLoopPromise = (async () => {
-    for (let round = 0; round < opts.pingRounds && !stopController.signal.aborted; round++) {
+    for (let round = 0; (round < opts.pingRounds || !ordersDone) && !stopController.signal.aborted; round++) {
+      lastPingAt = Date.now();
       await mapWithConcurrency(riders, Math.min(opts.concurrency, 25), async (rider) => {
         rider.lat += rider.dLat;
         rider.lng += rider.dLng;
@@ -286,7 +298,7 @@ async function main() {
           }
         }
       });
-      if (round + 1 < opts.pingRounds) {
+      if ((round + 1 < opts.pingRounds || !ordersDone) && !stopController.signal.aborted) {
         await sleep(opts.pingIntervalMs);
       }
     }
@@ -370,13 +382,28 @@ async function main() {
     stats.ordersReady++;
   });
 
+  ordersDone = true;
   await riderLoopPromise;
 
   // 5) Brief drain pass so riders accept & deliver orders dispatched near the end
   if (opts.autoDeliver && opts.drainTimeoutMs > 0) {
     const drainUntil = Date.now() + opts.drainTimeoutMs;
     while (stats.ordersDelivered < stats.ordersReady && Date.now() < drainUntil) {
+      const shouldPing = Date.now() - lastPingAt >= opts.pingIntervalMs;
+      if (shouldPing) {
+        lastPingAt = Date.now();
+      }
       await mapWithConcurrency(riders, Math.min(opts.concurrency, 25), async (rider) => {
+        if (shouldPing) {
+          rider.lat += rider.dLat;
+          rider.lng += rider.dLng;
+          const ping = await httpJson("location", `${opts.baseUrl}/api/riders/${rider.id}/location`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${rider.token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ lat: rider.lat, lng: rider.lng, speed_kmh: 26.5 }),
+          });
+          if (ping.ok) stats.riderPings++;
+        }
         const offersRes = await httpJson("offers", `${opts.baseUrl}/api/riders/${rider.id}/offers`, {
           headers: { Authorization: `Bearer ${rider.token}` },
         });

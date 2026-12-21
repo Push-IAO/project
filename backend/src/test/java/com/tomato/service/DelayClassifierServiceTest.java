@@ -157,6 +157,7 @@ class DelayClassifierServiceTest {
                     @Override public long riderStallThresholdSeconds() { return 60; }
                     @Override public double transitDelayMultiplier() { return 1.5; }
                     @Override public boolean workerEnabled() { return false; }
+                    @Override public int workerConcurrency() { return 4; }
                 };
             }
         };

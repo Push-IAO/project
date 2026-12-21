@@ -190,6 +190,21 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
                 .execute();
     }
 
+    public record OrderPaymentView(UUID id, OrderStatus status, UUID riderId, BigDecimal total, PaymentStatus paymentStatus) {
+    }
+
+    // Minimal projection for fast payment webhook validation (1 SELECT).
+    public Optional<OrderPaymentView> findPaymentView(UUID orderId) {
+        return getEntityManager()
+                .createQuery("SELECT o.id, o.status, o.riderId, o.total, o.paymentStatus FROM OrderEntity o WHERE o.id = :id", Object[].class)
+                .setParameter("id", orderId)
+                .getResultStream()
+                .findFirst()
+                .map(row -> new OrderPaymentView(
+                        (UUID) row[0], (OrderStatus) row[1], (UUID) row[2], (BigDecimal) row[3], (PaymentStatus) row[4]
+                ));
+    }
+
     public boolean atomicMarkPaymentSucceeded(UUID orderId, Instant now) {
         int updated = getEntityManager().createNativeStatement("""
                         UPDATE orders

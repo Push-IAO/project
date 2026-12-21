@@ -66,6 +66,8 @@ public interface TomatoConfig {
         double transitDelayMultiplier();
         @WithDefault("true")
         boolean workerEnabled();
+        @WithDefault("4")
+        int workerConcurrency();
     }
 
     interface BatchingConfig {

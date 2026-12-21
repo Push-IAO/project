@@ -68,6 +68,15 @@ public class OfferService {
     RedisDataSource redis;
 
     public RiderOffersResponse getActiveOffers(UUID riderId) {
+        // Fast path: skip Postgres when Redis knows this rider has no pending offers.
+        try {
+            if (redis.set(String.class).scard(RedisKeys.riderPendingOffers(riderId)) == 0L) {
+                return new RiderOffersResponse(List.of());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("Pending offers Redis fast-path unavailable for rider %s: %s", riderId, e.getMessage());
+        }
+
         List<DispatchOfferEntity> entities = offerRepository.findActiveOffersForRider(riderId, Instant.now());
         List<RiderOfferItem> items = entities.stream()
                 .map(e -> new RiderOfferItem(
@@ -109,7 +118,8 @@ public class OfferService {
             orderRepository.assignBatchGroupToRiderActiveOrders(riderId, offerMeta.batchGroupId());
         }
 
-        offerRepository.cancelOtherPendingOffers(orderId, offerId, now);
+        List<DispatchOfferRepository.OfferRiderRef> cancelledRefs =
+                offerRepository.cancelOtherPendingOffersReturningRefs(orderId, offerId, now);
 
         int activeOrders = riderRepository.findCapacityView(riderId)
                 .map(RiderRepository.RiderCapacityView::activeOrders)
@@ -134,6 +144,10 @@ public class OfferService {
                             Integer.toString(ASSIGNED_TTL_SECONDS)
                     )
             );
+            redis.set(String.class).srem(RedisKeys.riderPendingOffers(riderId), offerId.toString());
+            for (DispatchOfferRepository.OfferRiderRef ref : cancelledRefs) {
+                redis.set(String.class).srem(RedisKeys.riderPendingOffers(ref.riderId()), ref.offerId().toString());
+            }
             summary.ifPresent(o -> {
                 locationService.cacheActiveOrderCoords(
                         riderId, orderId, OrderStatus.READY,
@@ -200,6 +214,7 @@ public class OfferService {
                     RedisKeys.offerDeadlineMember(offerId, orderId, riderId)
             );
             redis.key(String.class).del(RedisKeys.dispatchOffer(offerId));
+            redis.set(String.class).srem(RedisKeys.riderPendingOffers(riderId), offerId.toString());
             queueService.enqueueOrder(orderId, 1);
         } catch (RuntimeException e) {
             LOG.warnf("Redis cleanup warning after declining offer %s: %s", offerId, e.getMessage());

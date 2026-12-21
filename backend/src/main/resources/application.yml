@@ -38,9 +38,9 @@ quarkus:
     jdbc:
       url: ${JDBC_DATABASE_URL:jdbc:postgresql://localhost:5432/tomato?sslmode=require}
       min-size: ${DB_POOL_MIN:2}
-      max-size: ${DB_POOL_MAX:15}
+      max-size: ${DB_POOL_MAX:25}
       initial-size: ${DB_POOL_MIN:2}
-      acquisition-timeout: 5S
+      acquisition-timeout: 15S
       max-lifetime: 25M
       idle-removal-interval: 2M
       background-validation-interval: 1M
@@ -132,6 +132,7 @@ tomato:
     rider-stall-threshold-seconds: ${RIDER_STALL_THRESHOLD_SECONDS:60}
     transit-delay-multiplier: ${TRANSIT_DELAY_MULTIPLIER:1.5}
     worker-enabled: ${DISPATCH_WORKER_ENABLED:true}
+    worker-concurrency: ${DISPATCH_WORKER_CONCURRENCY:4}
   batching:
     enabled: ${BATCHING_ENABLED:true}
     max-pickup-detour-km: ${BATCHING_MAX_PICKUP_DETOUR_KM:1.5}

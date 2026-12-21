@@ -2,6 +2,7 @@ package com.tomato.controllers;
 
 import com.tomato.dtos.PaymentDtos.PaymentWebhookAck;
 import com.tomato.service.PaymentWebhookService;
+import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.annotation.security.PermitAll;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -24,6 +25,7 @@ public class PaymentWebhookController {
     // Reads raw bytes directly so HMAC-SHA256 verification matches the exact signed payload.
     @POST
     @Path("/webhook")
+    @RunOnVirtualThread
     @PermitAll
     @Consumes(MediaType.APPLICATION_JSON)
     @Operation(summary = "Verify HMAC X-Signature and idempotently process payment webhook events")

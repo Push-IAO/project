@@ -11,6 +11,7 @@ import org.hibernate.exception.LockAcquisitionException;
 import org.jboss.logging.Logger;
 
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 
 @Provider
 public class PersistenceExceptionMapper implements ExceptionMapper<PersistenceException> {
@@ -24,6 +25,11 @@ public class PersistenceExceptionMapper implements ExceptionMapper<PersistenceEx
         }
         Throwable cause = e;
         while (cause != null) {
+            if (cause instanceof SQLTransientConnectionException || isAcquisitionTimeout(cause)) {
+                Response busy = ErrorResponseBuilder.build(503, "DB_BUSY", "Database pool is busy; please retry");
+                busy.getHeaders().putSingle("Retry-After", "1");
+                return busy;
+            }
             if (cause instanceof LockAcquisitionException) {
                 return ErrorResponseBuilder.build(409, "CONCURRENT_MODIFICATION", "Resource was modified concurrently; please retry");
             }
@@ -40,5 +46,10 @@ public class PersistenceExceptionMapper implements ExceptionMapper<PersistenceEx
         }
         LOG.errorf(e, "Database error [request_id=%s]", RequestCorrelationFilter.currentRequestId());
         return ErrorResponseBuilder.build(500, "DATABASE_ERROR", "A database error occurred");
+    }
+
+    private static boolean isAcquisitionTimeout(Throwable t) {
+        String msg = t.getMessage();
+        return msg != null && msg.toLowerCase().contains("acquisition timeout");
     }
 }

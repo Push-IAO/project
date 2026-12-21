@@ -23,7 +23,7 @@ public class LiveIntegrationTestProfile implements QuarkusTestProfile {
         props.put("tomato.jwt.secret", envOr("JWT_SECRET", "test-secret-key-must-be-at-least-32-bytes-long"));
         props.put("tomato.dispatch.worker-enabled", "true");
         props.put("tomato.dispatch.offer-ttl-seconds", "3");
-        props.put("tomato.dispatch.rider-offline-seconds", "4");
+        props.put("tomato.dispatch.rider-offline-seconds", "20");
         props.put("tomato.dispatch.radii-km", "3,6,10,20");
         return props;
     }

@@ -299,10 +299,18 @@ class LiveDispatchPaymentsAndSupportIntegrationTest {
         // Wait past 3s offer TTL (live test profile) and trigger sweep -> status becomes EXPIRED.
         Thread.sleep(3_300L);
         dispatchWorkerService.sweepExpiredOffersAndRetries();
-        String offerStatus = em.createNativeQuery(
-                        "SELECT status FROM dispatch_offers WHERE id = :id", String.class)
-                .setParameter("id", UUID.fromString(offerId))
-                .getSingleResult();
+        String offerStatus = "PENDING";
+        long deadline = System.currentTimeMillis() + 5_000L;
+        while (System.currentTimeMillis() < deadline) {
+            offerStatus = em.createNativeQuery(
+                            "SELECT status FROM dispatch_offers WHERE id = :id", String.class)
+                    .setParameter("id", UUID.fromString(offerId))
+                    .getSingleResult();
+            if ("EXPIRED".equals(offerStatus)) {
+                break;
+            }
+            Thread.sleep(200L);
+        }
         assertEquals("EXPIRED", offerStatus);
     }
 
