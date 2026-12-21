@@ -1,0 +1,92 @@
+# Base server configuration (Render supplies PORT)
+quarkus:
+  http:
+    host: 0.0.0.0
+    port: ${PORT:8080}
+    cors:
+      enabled: true
+      origins: ${CORS_ORIGINS:*}
+
+  # OpenAPI docs at /docs
+  swagger-ui:
+    always-include: true
+    path: /docs
+  smallrye-openapi:
+    info-title: Tomato Dispatch API
+    info-version: 1.0.0
+
+  # Native image runtime memory ceiling (fits 512MB Render instances)
+  native:
+    additional-build-args: -R:MaxHeapSize=256m
+
+  # PostgreSQL (Neon)
+  datasource:
+    db-kind: postgresql
+    active: ${DB_ACTIVE:false}
+    username: ${DATABASE_USERNAME:postgres}
+    password: ${DATABASE_PASSWORD:postgres}
+    jdbc:
+      url: ${JDBC_DATABASE_URL:jdbc:postgresql://localhost:5432/tomato?sslmode=require}
+      max-size: ${DB_POOL_MAX:15}
+      min-size: ${DB_POOL_MIN:2}
+
+  # Flyway migrations (enabled once schema migrations are added; use unpooled Neon URL for migrations)
+  flyway:
+    migrate-at-start: ${FLYWAY_MIGRATE_AT_START:false}
+    baseline-on-migrate: true
+
+  # Hibernate ORM (Quarkus 4 uses schema-management.strategy)
+  hibernate-orm:
+    schema-management:
+      strategy: none
+
+  # Redis (Render Redis service or local Docker)
+  redis:
+    hosts: ${REDIS_URL:redis://localhost:6379}
+    password: ${REDIS_PASSWORD:}
+
+  # LangChain4j - Google AI Gemini
+  langchain4j:
+    ai:
+      gemini:
+        api-key: ${GEMINI_API_KEY:}
+        chat-model:
+          model-id: ${GEMINI_MODEL:gemini-3.1-flash-lite}
+          temperature: 0.0
+        timeout: 15s
+
+# SmallRye JWT verification (HS256 symmetric secret wired in auth module later)
+mp:
+  jwt:
+    verify:
+      issuer: ${JWT_ISSUER:https://tomato.local}
+
+smallrye:
+  jwt:
+    verify:
+      algorithm: HS256
+
+# Tomato application settings
+tomato:
+  jwt:
+    secret: ${JWT_SECRET:change-me-in-production-min-32-chars}
+    issuer: ${JWT_ISSUER:https://tomato.local}
+    ttl-seconds: ${JWT_TTL_SECONDS:86400}
+  payments:
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:whsec_aiopen_r2_test}
+    max-skew-seconds: ${PAYMENT_WEBHOOK_MAX_SKEW_SECONDS:300}
+  eval:
+    enabled: ${EVAL_MODE_ENABLED:false}
+  dispatch:
+    offer-ttl-seconds: ${DISPATCH_OFFER_TTL_SECONDS:30}
+    rider-offline-seconds: ${RIDER_OFFLINE_SECONDS:60}
+    radii-km: ${DISPATCH_RADII_KM:3,6,10,20}
+    avg-speed-kmh: ${ETA_AVG_SPEED_KMH:25.0}
+    road-factor: ${ETA_ROAD_FACTOR:1.35}
+
+"%test":
+  quarkus:
+    datasource:
+      active: false
+    flyway:
+      migrate-at-start: false
