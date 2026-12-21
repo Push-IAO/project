@@ -1,0 +1,64 @@
+package com.tomato.config;
+
+import io.smallrye.config.ConfigMapping;
+import io.smallrye.config.WithDefault;
+
+import java.util.List;
+
+@ConfigMapping(prefix = "tomato")
+public interface TomatoConfig {
+
+    JwtConfig jwt();
+
+    PaymentsConfig payments();
+
+    EvalConfig eval();
+
+    DispatchConfig dispatch();
+
+    interface JwtConfig {
+        String secret();
+        String issuer();
+        @WithDefault("86400")
+        long ttlSeconds();
+    }
+
+    interface PaymentsConfig {
+        @WithDefault("whsec_aiopen_r2_test")
+        String webhookSecret();
+        @WithDefault("300")
+        long maxSkewSeconds();
+    }
+
+    interface EvalConfig {
+        @WithDefault("false")
+        boolean enabled();
+    }
+
+    interface DispatchConfig {
+        @WithDefault("30")
+        int offerTtlSeconds();
+        @WithDefault("60")
+        int riderOfflineSeconds();
+        @WithDefault("3,6,10,20")
+        List<Double> radiiKm();
+        @WithDefault("25.0")
+        double avgSpeedKmh();
+        @WithDefault("1.35")
+        double roadFactor();
+        @WithDefault("10")
+        int maxAttempts();
+        @WithDefault("900")
+        long prepDelayThresholdSeconds();
+        @WithDefault("120")
+        long dispatchDelayThresholdSeconds();
+        @WithDefault("600")
+        long pickupDelayThresholdSeconds();
+        @WithDefault("60")
+        long riderStallThresholdSeconds();
+        @WithDefault("1.5")
+        double transitDelayMultiplier();
+        @WithDefault("true")
+        boolean workerEnabled();
+    }
+}

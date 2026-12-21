@@ -51,7 +51,7 @@ quarkus:
         connectTimeout: "10"
         socketTimeout: "30"
 
-  # Flyway migrations (enabled once schema migrations are added; use unpooled Neon URL for migrations)
+  # Flyway migrations (use unpooled Neon URL for migrations when configured)
   flyway:
     migrate-at-start: ${FLYWAY_MIGRATE_AT_START:false}
     baseline-on-migrate: true
@@ -101,7 +101,7 @@ quarkus:
           temperature: 0.0
         timeout: 15s
 
-# SmallRye JWT verification (HS256 symmetric secret wired in auth module later)
+# SmallRye JWT verification (HS256 symmetric secret produced by JwtSecurityConfig)
 mp:
   jwt:
     verify:
@@ -129,6 +129,13 @@ tomato:
     radii-km: ${DISPATCH_RADII_KM:3,6,10,20}
     avg-speed-kmh: ${ETA_AVG_SPEED_KMH:25.0}
     road-factor: ${ETA_ROAD_FACTOR:1.35}
+    max-attempts: ${DISPATCH_MAX_ATTEMPTS:10}
+    prep-delay-threshold-seconds: ${PREP_DELAY_THRESHOLD_SECONDS:900}
+    dispatch-delay-threshold-seconds: ${DISPATCH_DELAY_THRESHOLD_SECONDS:120}
+    pickup-delay-threshold-seconds: ${PICKUP_DELAY_THRESHOLD_SECONDS:600}
+    rider-stall-threshold-seconds: ${RIDER_STALL_THRESHOLD_SECONDS:60}
+    transit-delay-multiplier: ${TRANSIT_DELAY_MULTIPLIER:1.5}
+    worker-enabled: ${DISPATCH_WORKER_ENABLED:true}
 
 "%test":
   quarkus:
@@ -136,3 +143,8 @@ tomato:
       active: false
     flyway:
       migrate-at-start: false
+    scheduler:
+      enabled: false
+  tomato:
+    dispatch:
+      worker-enabled: false

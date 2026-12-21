@@ -1,0 +1,63 @@
+package com.tomato.service;
+
+import com.tomato.config.RedisKeys;
+import io.quarkus.redis.datasource.RedisDataSource;
+import io.vertx.redis.client.Command;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Producer side of the Redis Streams async dispatch queue.
+ * Orders are always enqueued here after commit—never dispatched inside HTTP request handlers.
+ */
+@ApplicationScoped
+public class DispatchQueueService {
+
+    private static final Logger LOG = Logger.getLogger(DispatchQueueService.class);
+
+    @Inject
+    RedisDataSource redis;
+
+    public void ensureConsumerGroup() {
+        try {
+            redis.execute(Command.XGROUP, "CREATE", RedisKeys.DISPATCH_STREAM, RedisKeys.DISPATCH_GROUP, "0", "MKSTREAM");
+        } catch (RuntimeException e) {
+            String msg = e.getMessage();
+            if (msg == null || !msg.contains("BUSYGROUP")) {
+                LOG.warnf("Could not ensure dispatch consumer group: %s", msg);
+            }
+        }
+    }
+
+    public void enqueueOrder(UUID orderId, int attempt) {
+        enqueueOrder(orderId, attempt, 0L);
+    }
+
+    public void enqueueOrder(UUID orderId, int attempt, long notBeforeMs) {
+        redis.stream(String.class).xadd(
+                RedisKeys.DISPATCH_STREAM,
+                Map.of(
+                        "order_id", orderId.toString(),
+                        "attempt", Integer.toString(attempt),
+                        "enqueued_at", Long.toString(System.currentTimeMillis()),
+                        "not_before_ms", Long.toString(notBeforeMs)
+                )
+        );
+    }
+
+    public void sendToDlq(UUID orderId, int attempt, String reason) {
+        redis.stream(String.class).xadd(
+                RedisKeys.DISPATCH_DLQ,
+                Map.of(
+                        "order_id", orderId.toString(),
+                        "attempt", Integer.toString(attempt),
+                        "reason", reason,
+                        "failed_at", Long.toString(System.currentTimeMillis())
+                )
+        );
+    }
+}

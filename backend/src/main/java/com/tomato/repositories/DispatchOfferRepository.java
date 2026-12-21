@@ -1,0 +1,144 @@
+package com.tomato.repositories;
+
+import com.tomato.entities.DispatchOfferEntity;
+import io.quarkus.hibernate.orm.panache.PanacheRepositoryBase;
+import jakarta.enterprise.context.ApplicationScoped;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@ApplicationScoped
+public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOfferEntity, UUID> {
+
+    public record OfferStats(int totalOffers, int expiredOffers, int declinedOffers, int pendingOffers) {
+    }
+
+    public List<DispatchOfferEntity> findActiveOffersForRider(UUID riderId, Instant now) {
+        return getEntityManager()
+                .createQuery("""
+                        SELECT d FROM DispatchOfferEntity d
+                        WHERE d.riderId = :riderId AND d.status = 'PENDING' AND d.expiresAt > :now
+                        ORDER BY d.expiresAt ASC
+                        """, DispatchOfferEntity.class)
+                .setParameter("riderId", riderId)
+                .setParameter("now", now)
+                .getResultList();
+    }
+
+    // Single round-trip atomic acceptance checking ownership, PENDING state, and 30s expiry.
+    public Optional<UUID> atomicAcceptOffer(UUID offerId, UUID riderId, Instant now) {
+        Object result = getEntityManager().createNativeQuery("""
+                        UPDATE dispatch_offers
+                        SET status = 'ACCEPTED', responded_at = :now
+                        WHERE id = :offerId
+                          AND rider_id = :riderId
+                          AND status = 'PENDING'
+                          AND expires_at > :now
+                        RETURNING order_id
+                        """)
+                .setParameter("offerId", offerId)
+                .setParameter("riderId", riderId)
+                .setParameter("now", Timestamp.from(now))
+                .getResultStream()
+                .findFirst()
+                .orElse(null);
+        return Optional.ofNullable((UUID) result);
+    }
+
+    public Optional<UUID> atomicDeclineOffer(UUID offerId, UUID riderId, Instant now) {
+        Object result = getEntityManager().createNativeQuery("""
+                        UPDATE dispatch_offers
+                        SET status = 'DECLINED', responded_at = :now
+                        WHERE id = :offerId
+                          AND rider_id = :riderId
+                          AND status = 'PENDING'
+                        RETURNING order_id
+                        """)
+                .setParameter("offerId", offerId)
+                .setParameter("riderId", riderId)
+                .setParameter("now", Timestamp.from(now))
+                .getResultStream()
+                .findFirst()
+                .orElse(null);
+        return Optional.ofNullable((UUID) result);
+    }
+
+    public int cancelOtherPendingOffers(UUID orderId, UUID acceptedOfferId, Instant now) {
+        return getEntityManager().createNativeQuery("""
+                        UPDATE dispatch_offers
+                        SET status = 'CANCELLED', responded_at = :now
+                        WHERE order_id = :orderId AND id <> :acceptedOfferId AND status = 'PENDING'
+                        """)
+                .setParameter("orderId", orderId)
+                .setParameter("acceptedOfferId", acceptedOfferId)
+                .setParameter("now", Timestamp.from(now))
+                .executeUpdate();
+    }
+
+    public int cancelAllPendingOffersForOrder(UUID orderId, Instant now) {
+        return getEntityManager().createNativeQuery("""
+                        UPDATE dispatch_offers
+                        SET status = 'CANCELLED', responded_at = :now
+                        WHERE order_id = :orderId AND status = 'PENDING'
+                        """)
+                .setParameter("orderId", orderId)
+                .setParameter("now", Timestamp.from(now))
+                .executeUpdate();
+    }
+
+    // Batch expire timed-out offers in one UPDATE statement.
+    public int batchExpireOffers(Collection<UUID> offerIds, Instant now) {
+        if (offerIds == null || offerIds.isEmpty()) {
+            return 0;
+        }
+        return getEntityManager()
+                .createQuery("""
+                        UPDATE DispatchOfferEntity d
+                        SET d.status = 'EXPIRED', d.respondedAt = :now
+                        WHERE d.id IN :ids AND d.status = 'PENDING'
+                        """)
+                .setParameter("now", now)
+                .setParameter("ids", offerIds)
+                .executeUpdate();
+    }
+
+    // Single aggregate query powering ops delay classification and AI support tool.
+    public OfferStats findStatsByOrderId(UUID orderId) {
+        Object[] row = (Object[]) getEntityManager().createNativeQuery("""
+                        SELECT COUNT(*),
+                               COUNT(*) FILTER (WHERE status = 'EXPIRED'),
+                               COUNT(*) FILTER (WHERE status = 'DECLINED'),
+                               COUNT(*) FILTER (WHERE status = 'PENDING')
+                        FROM dispatch_offers
+                        WHERE order_id = :orderId
+                        """)
+                .setParameter("orderId", orderId)
+                .getSingleResult();
+        return new OfferStats(
+                ((Number) row[0]).intValue(),
+                ((Number) row[1]).intValue(),
+                ((Number) row[2]).intValue(),
+                ((Number) row[3]).intValue()
+        );
+    }
+
+    public boolean insertPendingOfferIfAbsent(DispatchOfferEntity offer) {
+        int inserted = getEntityManager().createNativeQuery("""
+                        INSERT INTO dispatch_offers (id, order_id, rider_id, status, distance_km, expires_at, created_at)
+                        VALUES (:id, :orderId, :riderId, 'PENDING', :distanceKm, :expiresAt, :createdAt)
+                        ON CONFLICT (order_id, rider_id) WHERE status = 'PENDING' DO NOTHING
+                        """)
+                .setParameter("id", offer.id)
+                .setParameter("orderId", offer.orderId)
+                .setParameter("riderId", offer.riderId)
+                .setParameter("distanceKm", offer.distanceKm)
+                .setParameter("expiresAt", Timestamp.from(offer.expiresAt))
+                .setParameter("createdAt", Timestamp.from(offer.createdAt))
+                .executeUpdate();
+        return inserted == 1;
+    }
+}

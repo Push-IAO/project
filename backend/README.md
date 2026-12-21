@@ -1,66 +1,96 @@
 # tomato-backend
 
-This project uses Quarkus, the Supersonic Subatomic Java Framework.
+Real-time food delivery & dispatch backend built with **Quarkus 4.0.2.1 (Java 25, GraalVM native)**, **Neon PostgreSQL** (Flyway + Panache), **Redis**, and **Quarkus LangChain4j (Gemini)**.
 
-If you want to learn more about Quarkus, please visit its website: <https://quarkus.io/>.
+## Module Layout
 
-## Running the application in dev mode
-
-You can run your application in dev mode that enables live coding using:
-
-```shell script
-./mvnw quarkus:dev
+```text
+src/main/java/com/tomato/
+├── advice/        # Global JAX-RS ExceptionMappers (single ApiErrorResponse format)
+├── config/        # ConfigMapping, HS256 JWT setup, OpenAPI, Jackson, Redis keys & Lua scripts
+├── controllers/   # REST APIs & SSE tracking endpoint
+├── dtos/          # Validated Java record DTOs
+├── entities/      # JPA entities using application-assigned UUIDv7 keys for JDBC batching
+├── filter/        # Correlation ID, SSE ?token= auth adapter, security headers, CurrentActor
+├── repositories/  # Panache repositories with embedded single-round-trip JPQL/native SQL
+├── service/       # Order lifecycle, Redis Streams dispatch worker, location, SSE hub, payments, AI tools
+└── utils/         # UUIDv7, HMAC-SHA256 verifier, OrderStateMachine, Haversine ETA, SHA-256 hasher
 ```
 
-> **_NOTE:_**  Quarkus now ships with a Dev UI, which is available in dev mode only at <http://localhost:8080/q/dev/>.
+## API & OpenAPI Documentation
 
-## Packaging and running the application
+- **Swagger UI**: `http://localhost:8080/docs`
+- **OpenAPI JSON/YAML**: `http://localhost:8080/q/openapi`
 
-The application can be packaged using:
+### Core Endpoints
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | Public | Register `CUSTOMER`, `RESTAURANT`, or `RIDER` |
+| `POST` | `/api/auth/login` | Public | Returns HS256 Bearer JWT |
+| `POST` | `/api/orders` | `CUSTOMER` / `ADMIN` | Requires `Idempotency-Key` header; returns `id`, `status`, `total` |
+| `GET` | `/api/orders/{id}` | Owner / Assigned Rider / `ADMIN` | Returns order JSON with live rider location & ETA |
+| `POST` | `/api/orders/{id}/status` | Role-gated | Enforces `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` (+ `CANCELLED`) |
+| `GET` | `/api/orders/{id}/track` | Owner / Assigned Rider / `ADMIN` | **SSE** stream (`Authorization: Bearer` or `?token=<jwt>`) |
+| `POST` | `/api/riders/{id}/location` | `RIDER` (self) / `ADMIN` | 5s GPS ping ingested into Redis GEO; 60s silence → offline |
+| `GET` | `/api/riders/{id}/offers` | `RIDER` (self) / `ADMIN` | Returns `{"offers": [{"offer_id", "order_id", ...}]}` |
+| `POST` | `/api/riders/{id}/offers/{offerId}/accept` | `RIDER` (self) / `ADMIN` | Atomic accept within capacity & 30s TTL |
+| `POST` | `/api/riders/{id}/offers/{offerId}/decline` | `RIDER` (self) / `ADMIN` | Decline & re-enqueue order |
+| `POST` | `/api/payments/webhook` | HMAC `X-Signature` | Idempotent; gates `PLACED → ACCEPTED` on `payment_status = SUCCEEDED` |
+| `POST` | `/api/support/ask` | Order participant / `ADMIN` | LangChain4j Gemini with compact prompt & real `@Tool` lookups + delay reason |
+| `GET` | `/api/support/delays` | `ADMIN` | Recent classified order delays for ops |
+| `POST` | `/api/eval/actors` | Public when `EVAL_MODE_ENABLED=true` | Provision eval riders, restaurants, customers with tokens |
 
-```shell script
-./mvnw package
+## Realtime Tracking Protocol (SSE)
+
+Connect via `GET /api/orders/{id}/track` with either:
+- `Authorization: Bearer <jwt>` header, or
+- `?token=<jwt>` query parameter (for browser `EventSource`).
+
+Event types emitted (`Content-Type: text/event-stream`):
+- `snapshot`: sent immediately on connect with current order state, rider coords, and ETA.
+- `status`: emitted on payment success, rider assignment, or order status transition.
+- `location`: emitted on every ping from the assigned rider with recalculated ETA.
+- `: keepalive`: SSE comment emitted every 15s to prevent idle proxy timeouts.
+
+Connections close cleanly after a terminal event (`DELIVERED` or `CANCELLED`).
+
+## Payment Webhook Signing
+
+Header format:
+```text
+X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
 ```
+Default secret configured via `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test`.
 
-It produces the `quarkus-run.jar` file in the `target/quarkus-app/` directory.
-Be aware that it’s not an _über-jar_ as the dependencies are copied into the `target/quarkus-app/lib/` directory.
+## Redis vs. PostgreSQL Workload Split
 
-The application is now runnable using `java -jar target/quarkus-app/quarkus-run.jar`.
+- **Redis**:
+  - `GEO` (`riders:geo`), `HASH` (`rider:meta:{id}`), `ZSET` (`riders:heartbeat`) for 5s pings & 60s offline sweeps.
+  - `STREAM` (`dispatch:orders`, group `dispatch-workers`, DLQ `dispatch:dlq`) for async dispatch (never inside HTTP requests).
+  - `ZSET` (`dispatch:offer_deadlines`) + `STRING` (`dispatch:offer:{id}`) for 30s offer timeout sweeps.
+  - `SET` (`dispatch:tried:{orderId}`) for excluded riders per order.
+  - Lua scripts (`EVALSHA`) for atomic ping ingestion, rider capacity reservation, and offline eviction.
+  - Pub/Sub (`track:order:*`) for multi-instance SSE fan-out.
+- **PostgreSQL (Neon)**:
+  - Source of truth for `actors`, `restaurants`, `riders`, `orders`, `order_items`, `order_status_history`, `dispatch_offers`, `idempotency_keys`, `payment_events`, and `delay_classifications`.
+  - Application-assigned **UUIDv7** keys enable Hibernate JDBC insert batching (`statement-batch-size=50`, `reWriteBatchedInserts=true`).
+  - Partial unique indexes & conditional `UPDATE`s guarantee at most one accepted rider per order and `active_orders <= capacity`.
 
-If you want to build an _über-jar_, execute the following command:
+> **Flyway on Neon**: Run migrations using the **unpooled** Neon URL (`JDBC_DATABASE_URL_UNPOOLED`), then run runtime traffic against the **pooled** URL (`JDBC_DATABASE_URL`) with `prepareThreshold=0`.
 
-```shell script
-./mvnw package -Dquarkus.package.jar.type=uber-jar
+## Build, Test, and Run
+
+```powershell
+# Run unit & smoke tests
+.\mvnw.cmd test
+
+# Dev mode
+.\mvnw.cmd quarkus:dev
+
+# JVM package
+.\mvnw.cmd package -DskipTests
+
+# GraalVM native executable
+$env:JAVA_HOME = $env:GRAALVM_HOME
+.\mvnw.cmd package -Dnative -DskipTests
 ```
-
-The application, packaged as an _über-jar_, is now runnable using `java -jar target/*-runner.jar`.
-
-## Creating a native executable
-
-You can create a native executable using:
-
-```shell script
-./mvnw package -Dnative
-```
-
-Or, if you don't have GraalVM installed, you can run the native executable build in a container using:
-
-```shell script
-./mvnw package -Dnative -Dquarkus.native.container-build=true
-```
-
-You can then execute your native executable with: `./target/tomato-backend-1.0.0-SNAPSHOT-runner`
-
-If you want to learn more about building native executables, please consult <https://quarkus.io/guides/maven-tooling>.
-
-## Related Guides
-
-- Hibernate ORM with Panache ([guide](https://quarkus.io/guides/hibernate-orm-panache)): Simplified JPA/Hibernate data access layer with active record and repository patterns
-- REST ([guide](https://quarkus.io/guides/rest)): Build RESTful web services and APIs using Jakarta REST (formerly JAX-RS)
-- REST Jackson ([guide](https://quarkus.io/guides/rest#json-serialisation)): Jackson serialization support for Quarkus REST. This extension is not compatible with the quarkus-resteasy extension, or any of the extensions that depend on it
-- SmallRye Health ([guide](https://quarkus.io/guides/smallrye-health)): Monitor service health
-- Hibernate Validator ([guide](https://quarkus.io/guides/validation)): Bean validation using Hibernate Validator and Jakarta Validation annotations
-- Flyway ([guide](https://quarkus.io/guides/flyway)): Handle your database schema migrations
-- SmallRye OpenAPI ([guide](https://quarkus.io/guides/openapi-swaggerui)): Generate OpenAPI schemas and serve Swagger UI for REST API documentation
-- Redis Client ([guide](https://quarkus.io/guides/redis)): Connect to Redis in either imperative or reactive style
-- JDBC Driver - PostgreSQL ([guide](https://quarkus.io/guides/datasource)): Connect to the PostgreSQL database via JDBC

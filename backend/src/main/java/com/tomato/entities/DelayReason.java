@@ -1,0 +1,14 @@
+package com.tomato.entities;
+
+public enum DelayReason {
+    ON_TIME,
+    PAYMENT_PENDING,
+    RESTAURANT_PREP_DELAY,
+    DISPATCH_NO_RIDER,
+    DISPATCH_TIMEOUT_RETRIES,
+    PICKUP_DELAY,
+    RIDER_OFFLINE_OR_STALLED,
+    TRANSIT_DELAY,
+    CANCELLED,
+    UNKNOWN
+}

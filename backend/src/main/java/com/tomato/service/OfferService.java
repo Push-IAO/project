@@ -1,0 +1,180 @@
+package com.tomato.service;
+
+import com.tomato.advice.ApiException;
+import com.tomato.config.RedisKeys;
+import com.tomato.config.RedisScripts;
+import com.tomato.config.TomatoConfig;
+import com.tomato.dtos.OrderDtos.OrderTrackingEvent;
+import com.tomato.dtos.RiderDtos.AcceptOfferResponse;
+import com.tomato.dtos.RiderDtos.DeclineOfferResponse;
+import com.tomato.dtos.RiderDtos.LiveRiderMeta;
+import com.tomato.dtos.RiderDtos.RiderOfferItem;
+import com.tomato.dtos.RiderDtos.RiderOffersResponse;
+import com.tomato.entities.DispatchOfferEntity;
+import com.tomato.entities.OfferStatus;
+import com.tomato.entities.OrderStatus;
+import com.tomato.entities.PaymentStatus;
+import com.tomato.repositories.DispatchOfferRepository;
+import com.tomato.repositories.OrderRepository;
+import com.tomato.repositories.RiderRepository;
+import com.tomato.utils.EtaCalculator;
+import com.tomato.utils.EtaCalculator.EtaEstimate;
+import io.quarkus.redis.datasource.RedisDataSource;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import jakarta.transaction.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@ApplicationScoped
+public class OfferService {
+
+    private static final int ASSIGNED_TTL_SECONDS = 21_600;
+
+    @Inject
+    TomatoConfig config;
+
+    @Inject
+    DispatchOfferRepository offerRepository;
+
+    @Inject
+    RiderRepository riderRepository;
+
+    @Inject
+    OrderRepository orderRepository;
+
+    @Inject
+    RiderLocationService locationService;
+
+    @Inject
+    DispatchQueueService queueService;
+
+    @Inject
+    TrackingHubService trackingHub;
+
+    @Inject
+    RedisLuaExecutor lua;
+
+    @Inject
+    RedisDataSource redis;
+
+    public RiderOffersResponse getActiveOffers(UUID riderId) {
+        List<DispatchOfferEntity> entities = offerRepository.findActiveOffersForRider(riderId, Instant.now());
+        List<RiderOfferItem> items = entities.stream()
+                .map(e -> new RiderOfferItem(e.id, e.orderId, e.status, e.distanceKm, e.expiresAt))
+                .toList();
+        return new RiderOffersResponse(items);
+    }
+
+    /**
+     * Atomically accepts an offer under concurrent dispatch races:
+     * 1) Offer must be PENDING, owned by riderId, and unexpired.
+     * 2) Rider active_orders must remain <= capacity.
+     * 3) Order must still be READY with rider_id IS NULL.
+     * Any failure rolls back the entire transaction cleanly.
+     */
+    @Transactional
+    public AcceptOfferResponse acceptOffer(UUID riderId, UUID offerId) {
+        Instant now = Instant.now();
+
+        UUID orderId = offerRepository.atomicAcceptOffer(offerId, riderId, now)
+                .orElseThrow(() -> ApiException.conflict("OFFER_UNAVAILABLE", "Offer is expired, already handled, or does not belong to rider"));
+
+        if (!riderRepository.atomicIncrementActiveOrders(riderId)) {
+            throw ApiException.conflict("RIDER_AT_CAPACITY", "Rider has reached maximum active order capacity");
+        }
+
+        if (!orderRepository.atomicAssignRider(orderId, riderId, now)) {
+            throw ApiException.conflict("ORDER_ALREADY_ASSIGNED", "Order is already assigned to another rider or no longer READY");
+        }
+
+        offerRepository.cancelOtherPendingOffers(orderId, offerId, now);
+
+        int activeOrders = riderRepository.findCapacityView(riderId)
+                .map(RiderRepository.RiderCapacityView::activeOrders)
+                .orElse(1);
+
+        // Sync Redis post-DB guard so subsequent dispatch rounds see updated capacity immediately.
+        try {
+            lua.eval(
+                    RedisScripts.COMMIT_OFFER_ACCEPT,
+                    List.of(
+                            RedisKeys.dispatchAssigned(orderId),
+                            RedisKeys.riderMeta(riderId),
+                            RedisKeys.DISPATCH_OFFER_DEADLINES,
+                            RedisKeys.dispatchOffer(offerId),
+                            RedisKeys.riderActiveOrders(riderId)
+                    ),
+                    List.of(
+                            riderId.toString(),
+                            RedisKeys.offerDeadlineMember(offerId, orderId, riderId),
+                            orderId.toString(),
+                            Integer.toString(ASSIGNED_TTL_SECONDS)
+                    )
+            );
+        } catch (RuntimeException ignored) {
+        }
+
+        EtaEstimate eta = null;
+        Optional<OrderRepository.OrderDispatchSummary> summary = orderRepository.findDispatchSummary(orderId);
+        Optional<LiveRiderMeta> meta = locationService.getLiveMeta(riderId);
+        if (summary.isPresent() && meta.isPresent()) {
+            OrderRepository.OrderDispatchSummary o = summary.get();
+            LiveRiderMeta m = meta.get();
+            eta = EtaCalculator.estimatePickupAndDropoff(
+                    m.lat(), m.lng(),
+                    o.pickupLat(), o.pickupLng(),
+                    o.dropoffLat(), o.dropoffLng(),
+                    config.dispatch().avgSpeedKmh(),
+                    config.dispatch().roadFactor(),
+                    now
+            );
+        }
+
+        trackingHub.publish(new OrderTrackingEvent(
+                "status",
+                orderId,
+                OrderStatus.READY,
+                PaymentStatus.SUCCEEDED,
+                riderId,
+                meta.map(LiveRiderMeta::lat).orElse(null),
+                meta.map(LiveRiderMeta::lng).orElse(null),
+                meta.map(LiveRiderMeta::online).orElse(true),
+                eta != null ? eta.etaSeconds() : null,
+                eta != null ? eta.etaAt() : null,
+                now
+        ));
+
+        return new AcceptOfferResponse(
+                offerId,
+                orderId,
+                riderId,
+                "ACCEPTED",
+                activeOrders,
+                eta != null ? eta.etaSeconds() : null,
+                eta != null ? eta.etaAt() : null
+        );
+    }
+
+    @Transactional
+    public DeclineOfferResponse declineOffer(UUID riderId, UUID offerId) {
+        Instant now = Instant.now();
+        UUID orderId = offerRepository.atomicDeclineOffer(offerId, riderId, now)
+                .orElseThrow(() -> ApiException.conflict("OFFER_UNAVAILABLE", "Offer is no longer pending"));
+
+        try {
+            redis.sortedSet(String.class).zrem(
+                    RedisKeys.DISPATCH_OFFER_DEADLINES,
+                    RedisKeys.offerDeadlineMember(offerId, orderId, riderId)
+            );
+            redis.key(String.class).del(RedisKeys.dispatchOffer(offerId));
+            queueService.enqueueOrder(orderId, 1);
+        } catch (RuntimeException ignored) {
+        }
+
+        return new DeclineOfferResponse(offerId, orderId, OfferStatus.DECLINED);
+    }
+}
