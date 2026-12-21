@@ -3,8 +3,11 @@ package com.tomato.repositories;
 import com.tomato.entities.RiderEntity;
 import io.quarkus.hibernate.orm.panache.PanacheRepositoryBase;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.persistence.Query;
 
+import java.sql.Array;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
@@ -21,42 +24,37 @@ public class RiderRepository implements PanacheRepositoryBase<RiderEntity, UUID>
     }
 
     public Optional<RiderCapacityView> findCapacityView(UUID riderId) {
-        Object[] row = (Object[]) getEntityManager()
-                .createQuery("SELECT r.id, r.capacity, r.activeOrders, r.online FROM RiderEntity r WHERE r.id = :id")
+        return getEntityManager()
+                .createQuery("SELECT r.id, r.capacity, r.activeOrders, r.online FROM RiderEntity r WHERE r.id = :id", Object[].class)
                 .setParameter("id", riderId)
                 .getResultStream()
                 .findFirst()
-                .orElse(null);
-        if (row == null) {
-            return Optional.empty();
-        }
-        return Optional.of(new RiderCapacityView((UUID) row[0], (Integer) row[1], (Integer) row[2], (Boolean) row[3]));
+                .map(row -> new RiderCapacityView((UUID) row[0], (Integer) row[1], (Integer) row[2], (Boolean) row[3]));
     }
 
     // Atomic capacity guard: prevents exceeding rider capacity under parallel offer accepts.
     public boolean atomicIncrementActiveOrders(UUID riderId) {
-        int updated = getEntityManager().createNativeQuery("""
+        int updated = getEntityManager().createNativeStatement("""
                         UPDATE riders
                         SET active_orders = active_orders + 1, version = version + 1
                         WHERE id = :id AND active_orders < capacity
                         """)
                 .setParameter("id", riderId)
-                .executeUpdate();
+                .execute();
         return updated == 1;
     }
 
     public int atomicDecrementActiveOrders(UUID riderId) {
-        Object result = getEntityManager().createNativeQuery("""
+        return getEntityManager().createNativeQuery("""
                         UPDATE riders
                         SET active_orders = GREATEST(active_orders - 1, 0), version = version + 1
                         WHERE id = :id
                         RETURNING active_orders
-                        """)
+                        """, Integer.class)
                 .setParameter("id", riderId)
                 .getResultStream()
                 .findFirst()
                 .orElse(0);
-        return ((Number) result).intValue();
     }
 
     public int batchSetOnline(Collection<UUID> riderIds, boolean online) {
@@ -64,44 +62,55 @@ public class RiderRepository implements PanacheRepositoryBase<RiderEntity, UUID>
             return 0;
         }
         return getEntityManager()
-                .createQuery("UPDATE RiderEntity r SET r.online = :online WHERE r.id IN :ids")
+                .createStatement("UPDATE RiderEntity r SET r.online = :online WHERE r.id IN :ids")
                 .setParameter("online", online)
                 .setParameter("ids", riderIds)
-                .executeUpdate();
+                .execute();
     }
 
-    // Single round-trip batch update via PostgreSQL unnest() for periodic dirty location flushes.
+    // Single round-trip batch update via PostgreSQL unnest() using JDBC Connection.createArrayOf().
     public int batchUpdateLastLocations(List<RiderLocationSnapshot> snapshots) {
         if (snapshots == null || snapshots.isEmpty()) {
             return 0;
         }
         int n = snapshots.size();
         UUID[] ids = new UUID[n];
-        double[] lats = new double[n];
-        double[] lngs = new double[n];
-        java.sql.Timestamp[] times = new java.sql.Timestamp[n];
+        Double[] lats = new Double[n];
+        Double[] lngs = new Double[n];
+        Timestamp[] times = new Timestamp[n];
         for (int i = 0; i < n; i++) {
             RiderLocationSnapshot s = snapshots.get(i);
             ids[i] = s.id();
             lats[i] = s.lat();
             lngs[i] = s.lng();
-            times[i] = java.sql.Timestamp.from(s.lastSeenAt());
+            times[i] = Timestamp.from(s.lastSeenAt());
         }
-        Query query = getEntityManager().createNativeQuery("""
-                UPDATE riders r
-                SET online = TRUE,
-                    last_lat = v.lat,
-                    last_lng = v.lng,
-                    last_seen_at = v.last_seen_at
-                FROM unnest(CAST(:ids AS uuid[]), CAST(:lats AS double precision[]), CAST(:lngs AS double precision[]), CAST(:times AS timestamptz[]))
-                     AS v(id, lat, lng, last_seen_at)
-                WHERE r.id = v.id
-                """);
-        query.setParameter("ids", ids);
-        query.setParameter("lats", lats);
-        query.setParameter("lngs", lngs);
-        query.setParameter("times", times);
-        return query.executeUpdate();
+        return getEntityManager().callWithConnection((Connection conn) -> {
+            Array idArr = conn.createArrayOf("uuid", ids);
+            Array latArr = conn.createArrayOf("float8", lats);
+            Array lngArr = conn.createArrayOf("float8", lngs);
+            Array timeArr = conn.createArrayOf("timestamptz", times);
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE riders r
+                    SET online = TRUE,
+                        last_lat = v.lat,
+                        last_lng = v.lng,
+                        last_seen_at = v.last_seen_at
+                    FROM unnest(?, ?, ?, ?) AS v(id, lat, lng, last_seen_at)
+                    WHERE r.id = v.id
+                    """)) {
+                ps.setArray(1, idArr);
+                ps.setArray(2, latArr);
+                ps.setArray(3, lngArr);
+                ps.setArray(4, timeArr);
+                return ps.executeUpdate();
+            } finally {
+                idArr.free();
+                latArr.free();
+                lngArr.free();
+                timeArr.free();
+            }
+        });
     }
 
     public void persistBatch(List<RiderEntity> riders) {

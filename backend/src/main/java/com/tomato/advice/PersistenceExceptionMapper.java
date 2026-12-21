@@ -1,0 +1,44 @@
+package com.tomato.advice;
+
+import com.tomato.filter.RequestCorrelationFilter;
+import jakarta.persistence.NoResultException;
+import jakarta.persistence.PersistenceException;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.ext.ExceptionMapper;
+import jakarta.ws.rs.ext.Provider;
+import org.hibernate.exception.ConstraintViolationException;
+import org.hibernate.exception.LockAcquisitionException;
+import org.jboss.logging.Logger;
+
+import java.sql.SQLException;
+
+@Provider
+public class PersistenceExceptionMapper implements ExceptionMapper<PersistenceException> {
+
+    private static final Logger LOG = Logger.getLogger(PersistenceExceptionMapper.class);
+
+    @Override
+    public Response toResponse(PersistenceException e) {
+        if (e instanceof NoResultException) {
+            return ErrorResponseBuilder.build(404, "NOT_FOUND", "Requested record not found");
+        }
+        Throwable cause = e;
+        while (cause != null) {
+            if (cause instanceof LockAcquisitionException) {
+                return ErrorResponseBuilder.build(409, "CONCURRENT_MODIFICATION", "Resource was modified concurrently; please retry");
+            }
+            if (cause instanceof SQLException sqlEx) {
+                String state = sqlEx.getSQLState();
+                if ("40P01".equals(state) || "40001".equals(state)) {
+                    return ErrorResponseBuilder.build(409, "CONCURRENT_MODIFICATION", "Resource was modified concurrently; please retry");
+                }
+            }
+            if (cause instanceof ConstraintViolationException) {
+                return ErrorResponseBuilder.build(409, "CONSTRAINT_VIOLATION", "Request conflicts with existing data constraints");
+            }
+            cause = cause.getCause();
+        }
+        LOG.errorf(e, "Database error [request_id=%s]", RequestCorrelationFilter.currentRequestId());
+        return ErrorResponseBuilder.build(500, "DATABASE_ERROR", "A database error occurred");
+    }
+}

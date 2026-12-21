@@ -15,6 +15,7 @@ public final class RedisKeys {
     public static final String DISPATCH_DLQ = "dispatch:dlq";
     public static final String DISPATCH_GROUP = "dispatch-workers";
     public static final String DISPATCH_OFFER_DEADLINES = "dispatch:offer_deadlines";
+    public static final String DISPATCH_RETRY_ZSET = "dispatch:retry_queue";
 
     public static final String TRACK_CHANNEL_PREFIX = "track:order:";
     public static final String TRACK_CHANNEL_PATTERN = "track:order:*";
@@ -40,6 +41,10 @@ public final class RedisKeys {
 
     public static String riderActiveOrders(UUID riderId) {
         return "rider:active_orders:" + riderId;
+    }
+
+    public static String riderActiveCoords(UUID riderId) {
+        return "rider:active_coords:" + riderId;
     }
 
     public static String idempotencyOrder(UUID actorId, String key) {

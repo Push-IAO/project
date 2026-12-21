@@ -66,10 +66,6 @@ quarkus:
     jdbc:
       statement-batch-size: ${DB_BATCH_SIZE:50}
       statement-fetch-size: ${DB_FETCH_SIZE:100}
-    unsupported-properties:
-      "hibernate.order_inserts": "true"
-      "hibernate.order_updates": "true"
-      "hibernate.jdbc.batch_versioned_data": "true"
 
   # Redis client pooling (sized for concurrent 5s location pings + dispatch + SSE)
   redis:

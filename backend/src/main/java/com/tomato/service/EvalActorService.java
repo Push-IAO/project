@@ -15,8 +15,9 @@ import com.tomato.repositories.ActorRepository;
 import com.tomato.repositories.RestaurantRepository;
 import com.tomato.repositories.RiderRepository;
 import com.tomato.utils.UuidV7;
-import io.quarkus.redis.datasource.RedisDataSource;
-import io.quarkus.redis.datasource.hash.HashCommands;
+import io.quarkus.redis.datasource.ReactiveRedisDataSource;
+import io.quarkus.redis.datasource.hash.ReactiveHashCommands;
+import io.smallrye.mutiny.Uni;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -50,7 +51,7 @@ public class EvalActorService {
     RiderRepository riderRepository;
 
     @Inject
-    RedisDataSource redis;
+    ReactiveRedisDataSource reactiveRedis;
 
     @Transactional
     public EvalActorsResponse provision(EvalActorsRequest req) {
@@ -109,20 +110,25 @@ public class EvalActorService {
         riderRepository.persistBatch(riderEntities);
         restaurantRepository.persistBatch(restaurantEntities);
 
-        // Seed rider capacity in Redis while keeping riders OFFLINE until their first location ping.
-        try {
-            HashCommands<String, String, String> hash = redis.hash(String.class);
-            for (EvalRiderDto rider : riderDtos) {
-                String metaKey = RedisKeys.riderMeta(rider.id());
-                hash.hset(metaKey, Map.of(
-                        "capacity", String.valueOf(rider.capacity()),
-                        "active_orders", "0",
-                        "online", "0"
-                ));
-                redis.key(String.class).expire(metaKey, RIDER_META_TTL_SECONDS);
+        // Pipelined Redis seeding while keeping riders OFFLINE until their first location ping.
+        if (!riderDtos.isEmpty()) {
+            try {
+                ReactiveHashCommands<String, String, String> hash = reactiveRedis.hash(String.class);
+                var keys = reactiveRedis.key(String.class);
+                List<Uni<Void>> ops = new ArrayList<>(riderDtos.size() * 2);
+                for (EvalRiderDto rider : riderDtos) {
+                    String metaKey = RedisKeys.riderMeta(rider.id());
+                    ops.add(hash.hset(metaKey, Map.of(
+                            "capacity", String.valueOf(rider.capacity()),
+                            "active_orders", "0",
+                            "online", "0"
+                    )).replaceWithVoid());
+                    ops.add(keys.expire(metaKey, RIDER_META_TTL_SECONDS).replaceWithVoid());
+                }
+                Uni.join().all(ops).andCollectFailures().await().indefinitely();
+            } catch (RuntimeException e) {
+                LOG.warnf("Could not pre-seed rider meta in Redis: %s", e.getMessage());
             }
-        } catch (RuntimeException e) {
-            LOG.warnf("Could not pre-seed rider meta in Redis: %s", e.getMessage());
         }
 
         return new EvalActorsResponse(riderDtos, restaurantDtos, customerDtos);

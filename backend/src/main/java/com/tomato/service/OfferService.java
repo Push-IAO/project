@@ -23,6 +23,7 @@ import io.quarkus.redis.datasource.RedisDataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
+import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.List;
@@ -32,6 +33,7 @@ import java.util.UUID;
 @ApplicationScoped
 public class OfferService {
 
+    private static final Logger LOG = Logger.getLogger(OfferService.class);
     private static final int ASSIGNED_TTL_SECONDS = 21_600;
 
     @Inject
@@ -70,25 +72,29 @@ public class OfferService {
     }
 
     /**
-     * Atomically accepts an offer under concurrent dispatch races:
-     * 1) Offer must be PENDING, owned by riderId, and unexpired.
-     * 2) Rider active_orders must remain <= capacity.
-     * 3) Order must still be READY with rider_id IS NULL.
-     * Any failure rolls back the entire transaction cleanly.
+     * Atomically accepts an offer under concurrent dispatch races with strict lock ordering:
+     * 1) Read-only check that offer is PENDING, owned by riderId, and unexpired.
+     * 2) Lock/update `orders` FIRST (serializes all competing riders on 1 row — zero deadlocks).
+     * 3) Atomically increment rider `active_orders` only if `< capacity`.
+     * 4) Mark winning offer ACCEPTED and cancel sibling pending offers.
      */
     @Transactional
     public AcceptOfferResponse acceptOffer(UUID riderId, UUID offerId) {
         Instant now = Instant.now();
 
-        UUID orderId = offerRepository.atomicAcceptOffer(offerId, riderId, now)
+        UUID orderId = offerRepository.findPendingOrderIdForRider(offerId, riderId, now)
                 .orElseThrow(() -> ApiException.conflict("OFFER_UNAVAILABLE", "Offer is expired, already handled, or does not belong to rider"));
+
+        if (!orderRepository.atomicAssignRider(orderId, riderId, now)) {
+            throw ApiException.conflict("ORDER_ALREADY_ASSIGNED", "Order is already assigned to another rider or no longer READY");
+        }
 
         if (!riderRepository.atomicIncrementActiveOrders(riderId)) {
             throw ApiException.conflict("RIDER_AT_CAPACITY", "Rider has reached maximum active order capacity");
         }
 
-        if (!orderRepository.atomicAssignRider(orderId, riderId, now)) {
-            throw ApiException.conflict("ORDER_ALREADY_ASSIGNED", "Order is already assigned to another rider or no longer READY");
+        if (offerRepository.atomicAcceptOffer(offerId, riderId, now).isEmpty()) {
+            throw ApiException.conflict("OFFER_UNAVAILABLE", "Offer is expired, already handled, or does not belong to rider");
         }
 
         offerRepository.cancelOtherPendingOffers(orderId, offerId, now);
@@ -97,7 +103,9 @@ public class OfferService {
                 .map(RiderRepository.RiderCapacityView::activeOrders)
                 .orElse(1);
 
-        // Sync Redis post-DB guard so subsequent dispatch rounds see updated capacity immediately.
+        Optional<OrderRepository.OrderDispatchSummary> summary = orderRepository.findDispatchSummary(orderId);
+
+        // Sync Redis post-DB guard and warm active-order coords cache for zero-DB 5s pings.
         try {
             lua.eval(
                     RedisScripts.COMMIT_OFFER_ACCEPT,
@@ -115,11 +123,15 @@ public class OfferService {
                             Integer.toString(ASSIGNED_TTL_SECONDS)
                     )
             );
-        } catch (RuntimeException ignored) {
+            summary.ifPresent(o -> locationService.cacheActiveOrderCoords(
+                    riderId, orderId, OrderStatus.READY,
+                    o.pickupLat(), o.pickupLng(), o.dropoffLat(), o.dropoffLng()
+            ));
+        } catch (RuntimeException e) {
+            LOG.warnf("Redis sync warning after accepting offer %s: %s", offerId, e.getMessage());
         }
 
         EtaEstimate eta = null;
-        Optional<OrderRepository.OrderDispatchSummary> summary = orderRepository.findDispatchSummary(orderId);
         Optional<LiveRiderMeta> meta = locationService.getLiveMeta(riderId);
         if (summary.isPresent() && meta.isPresent()) {
             OrderRepository.OrderDispatchSummary o = summary.get();
@@ -172,7 +184,8 @@ public class OfferService {
             );
             redis.key(String.class).del(RedisKeys.dispatchOffer(offerId));
             queueService.enqueueOrder(orderId, 1);
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException e) {
+            LOG.warnf("Redis cleanup warning after declining offer %s: %s", offerId, e.getMessage());
         }
 
         return new DeclineOfferResponse(offerId, orderId, OfferStatus.DECLINED);

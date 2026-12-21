@@ -4,6 +4,7 @@ import com.tomato.dtos.SupportDtos.DelayClassificationResponse;
 import com.tomato.dtos.SupportDtos.SupportAskRequest;
 import com.tomato.dtos.SupportDtos.SupportAskResponse;
 import com.tomato.service.SupportService;
+import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
@@ -32,6 +33,7 @@ public class SupportController {
 
     @POST
     @Path("/ask")
+    @RunOnVirtualThread
     @Consumes(MediaType.APPLICATION_JSON)
     @RolesAllowed({"CUSTOMER", "RESTAURANT", "RIDER", "ADMIN"})
     @Operation(summary = "Ask 'where is my order?' or 'why is it late?' answered via live tool calls")

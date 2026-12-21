@@ -71,6 +71,7 @@ public class SupportService {
                 ? locationService.getLiveMeta(order.riderId())
                 : Optional.empty();
         Classification classification = delayClassifier.classify(order, stats, riderMeta, now);
+        supportTools.primeCache(orderId, order, stats, riderMeta);
 
         if (classification.reason() != DelayReason.ON_TIME && classification.reason() != DelayReason.CANCELLED) {
             delayClassifier.persistClassification(orderId, classification, now);

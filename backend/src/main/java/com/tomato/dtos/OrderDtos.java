@@ -35,7 +35,7 @@ public final class OrderDtos {
             @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") Double dropoff_lng,
             @DecimalMin("-90.0") @DecimalMax("90.0") Double pickup_lat,
             @DecimalMin("-180.0") @DecimalMax("180.0") Double pickup_lng,
-            @NotEmpty @Valid List<OrderItemRequest> items
+            @NotEmpty List<@Valid OrderItemRequest> items
     ) {
     }
 

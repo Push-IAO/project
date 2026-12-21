@@ -18,6 +18,7 @@ import jakarta.ws.rs.sse.Sse;
 import jakarta.ws.rs.sse.SseEventSink;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -69,7 +70,7 @@ public class TrackingHubService {
                 if (!sub.sink().isClosed()) {
                     sub.sink().close();
                 }
-            } catch (RuntimeException ignored) {
+            } catch (IOException | RuntimeException ignored) {
             }
         }));
         subscribers.clear();
@@ -194,7 +195,7 @@ public class TrackingHubService {
             if (!sub.sink().isClosed()) {
                 sub.sink().close();
             }
-        } catch (RuntimeException ignored) {
+        } catch (IOException | RuntimeException ignored) {
         }
     }
 }

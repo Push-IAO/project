@@ -8,10 +8,17 @@ public final class RedisScripts {
     /**
      * Atomically records a rider ping in GEO, HASH metadata, heartbeat ZSET, and dirty sync SET.
      * KEYS: [1]=riders:geo, [2]=riders:heartbeat, [3]=rider:meta:{id}, [4]=riders:dirty
-     * ARGV: [1]=riderId, [2]=lng, [3]=lat, [4]=nowMs, [5]=heading, [6]=speedKmh, [7]=defaultCapacity, [8]=metaTtlSec
-     * Returns: current active_orders count
+     * ARGV: [1]=riderId, [2]=lng, [3]=lat, [4]=nowMs, [5]=heading, [6]=speedKmh, [7]=metaTtlSec, [8]=defaultCapacity (or "-1" for 1-RTT fast path)
+     * Returns: current active_orders count, or -1 if capacity is not yet initialized in Redis (cold miss)
      */
     public static final String PING_LOCATION = """
+            local cap = redis.call('HGET', KEYS[3], 'capacity')
+            if not cap then
+                if ARGV[8] == '-1' then
+                    return -1
+                end
+                redis.call('HSET', KEYS[3], 'capacity', ARGV[8], 'active_orders', '0')
+            end
             redis.call('GEOADD', KEYS[1], ARGV[2], ARGV[3], ARGV[1])
             redis.call('ZADD', KEYS[2], ARGV[4], ARGV[1])
             redis.call('SADD', KEYS[4], ARGV[1])
@@ -22,9 +29,7 @@ public final class RedisScripts {
                 'heading', ARGV[5],
                 'speed_kmh', ARGV[6],
                 'online', '1')
-            redis.call('HSETNX', KEYS[3], 'capacity', ARGV[7])
-            redis.call('HSETNX', KEYS[3], 'active_orders', '0')
-            redis.call('EXPIRE', KEYS[3], ARGV[8])
+            redis.call('EXPIRE', KEYS[3], ARGV[7])
             return tonumber(redis.call('HGET', KEYS[3], 'active_orders') or '0')
             """;
 
@@ -73,11 +78,12 @@ public final class RedisScripts {
 
     /**
      * Releases a rider capacity slot on order delivery or cancellation after assignment.
-     * KEYS: [1]=rider:meta:{riderId}, [2]=rider:active_orders:{riderId}
+     * KEYS: [1]=rider:meta:{riderId}, [2]=rider:active_orders:{riderId}, [3]=rider:active_coords:{riderId}
      * ARGV: [1]=orderId
      */
     public static final String RELEASE_RIDER_SLOT = """
             local removed = redis.call('SREM', KEYS[2], ARGV[1])
+            redis.call('HDEL', KEYS[3], ARGV[1])
             local current = tonumber(redis.call('HGET', KEYS[1], 'active_orders') or '0')
             if removed == 1 and current > 0 then
                 redis.call('HINCRBY', KEYS[1], 'active_orders', -1)

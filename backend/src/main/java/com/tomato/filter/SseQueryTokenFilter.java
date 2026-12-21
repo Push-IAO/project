@@ -1,35 +1,30 @@
 package com.tomato.filter;
 
-import jakarta.annotation.Priority;
-import jakarta.ws.rs.Priorities;
-import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.container.ContainerRequestFilter;
-import jakarta.ws.rs.container.PreMatching;
-import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.ext.Provider;
+import io.quarkus.vertx.http.runtime.filters.Filters;
+import io.vertx.core.http.HttpHeaders;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 
 /**
- * Allows browser EventSource clients (which cannot set custom headers) to authenticate
- * on GET /api/orders/{id}/track using ?token=<jwt>.
+ * Registers a Vert.x HTTP filter before SmallRye JWT auth so browser EventSource clients
+ * can authenticate on GET /api/orders/{id}/track using ?token=<jwt>.
  */
-@Provider
-@PreMatching
-@Priority(Priorities.AUTHENTICATION - 10)
-public class SseQueryTokenFilter implements ContainerRequestFilter {
+@ApplicationScoped
+public class SseQueryTokenFilter {
 
-    @Override
-    public void filter(ContainerRequestContext requestContext) {
-        String path = requestContext.getUriInfo().getPath();
-        if (path == null || !path.endsWith("/track")) {
-            return;
-        }
-        String auth = requestContext.getHeaderString(HttpHeaders.AUTHORIZATION);
-        if (auth != null && !auth.isBlank()) {
-            return;
-        }
-        String token = requestContext.getUriInfo().getQueryParameters().getFirst("token");
-        if (token != null && !token.isBlank()) {
-            requestContext.getHeaders().putSingle(HttpHeaders.AUTHORIZATION, "Bearer " + token.trim());
-        }
+    void register(@Observes Filters filters) {
+        filters.register(rc -> {
+            String path = rc.normalizedPath();
+            if (path != null && path.endsWith("/track")) {
+                String existing = rc.request().getHeader(HttpHeaders.AUTHORIZATION);
+                if (existing == null || existing.isBlank()) {
+                    String token = rc.request().getParam("token");
+                    if (token != null && !token.isBlank()) {
+                        rc.request().headers().set(HttpHeaders.AUTHORIZATION, "Bearer " + token.trim());
+                    }
+                }
+            }
+            rc.next();
+        }, 10_000);
     }
 }

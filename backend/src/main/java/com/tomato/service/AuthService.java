@@ -22,6 +22,7 @@ import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.UUID;
 
@@ -76,7 +77,12 @@ public class AuthService {
         ActorEntity actor = new ActorEntity();
         actor.id = id;
         actor.email = req.email().trim().toLowerCase();
-        actor.passwordHash = BcryptUtil.bcryptHash(req.password());
+        char[] rawPassword = req.password().toCharArray();
+        try {
+            actor.passwordHash = BcryptUtil.bcryptHash(rawPassword);
+        } finally {
+            Arrays.fill(rawPassword, '\0');
+        }
         actor.role = req.role();
         actor.displayName = req.display_name().trim();
         actor.createdAt = now;
@@ -108,7 +114,17 @@ public class AuthService {
     public AuthResponse login(LoginRequest req) {
         ActorEntity actor = actorRepository.findByEmail(req.email().trim())
                 .orElseThrow(() -> ApiException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password"));
-        if (actor.passwordHash == null || !BcryptUtil.matches(req.password(), actor.passwordHash)) {
+        if (actor.passwordHash == null) {
+            throw ApiException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password");
+        }
+        char[] rawPassword = req.password().toCharArray();
+        boolean matches;
+        try {
+            matches = BcryptUtil.matches(rawPassword, actor.passwordHash);
+        } finally {
+            Arrays.fill(rawPassword, '\0');
+        }
+        if (!matches) {
             throw ApiException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password");
         }
         String token = mintToken(actor.id, actor.role, actor.email);

@@ -16,16 +16,12 @@ public class RestaurantRepository implements PanacheRepositoryBase<RestaurantEnt
 
     // Projection avoids loading unused columns when creating orders or enriching dispatch payloads.
     public Optional<RestaurantCoords> findCoordsById(UUID id) {
-        Object[] row = (Object[]) getEntityManager()
-                .createQuery("SELECT r.id, r.name, r.lat, r.lng FROM RestaurantEntity r WHERE r.id = :id")
+        return getEntityManager()
+                .createQuery("SELECT r.id, r.name, r.lat, r.lng FROM RestaurantEntity r WHERE r.id = :id", Object[].class)
                 .setParameter("id", id)
                 .getResultStream()
                 .findFirst()
-                .orElse(null);
-        if (row == null) {
-            return Optional.empty();
-        }
-        return Optional.of(new RestaurantCoords((UUID) row[0], (String) row[1], (Double) row[2], (Double) row[3]));
+                .map(row -> new RestaurantCoords((UUID) row[0], (String) row[1], (Double) row[2], (Double) row[3]));
     }
 
     public void persistBatch(List<RestaurantEntity> restaurants) {

@@ -14,7 +14,7 @@ import java.util.UUID;
 public class DelayClassificationRepository implements PanacheRepositoryBase<DelayClassificationEntity, UUID> {
 
     public void upsert(UUID id, UUID orderId, DelayReason reason, String explanation, double minutesDelayed, Instant now) {
-        getEntityManager().createNativeQuery("""
+        getEntityManager().createNativeStatement("""
                         INSERT INTO delay_classifications (id, order_id, reason_code, explanation, minutes_delayed, classified_at)
                         VALUES (:id, :orderId, :reason, :explanation, :minutes, :now)
                         ON CONFLICT (order_id) DO UPDATE SET
@@ -29,7 +29,7 @@ public class DelayClassificationRepository implements PanacheRepositoryBase<Dela
                 .setParameter("explanation", explanation)
                 .setParameter("minutes", minutesDelayed)
                 .setParameter("now", Timestamp.from(now))
-                .executeUpdate();
+                .execute();
     }
 
     public List<DelayClassificationEntity> findRecent(int limit) {

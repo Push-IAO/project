@@ -9,6 +9,7 @@ import com.tomato.entities.OrderStatus;
 import com.tomato.entities.Role;
 import com.tomato.filter.CurrentActor;
 import com.tomato.repositories.DispatchOfferRepository;
+import com.tomato.repositories.DispatchOfferRepository.OfferStats;
 import com.tomato.repositories.OrderRepository;
 import com.tomato.repositories.OrderRepository.OrderSupportProjection;
 import com.tomato.service.DelayClassifierService.Classification;
@@ -20,13 +21,15 @@ import jakarta.inject.Inject;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Independent LangChain4j tools grounded strictly in live PostgreSQL and Redis state.
- * Descriptions are intentionally compact to keep model context tight.
+ * Request-scoped cache ensures all tool invocations share a single DB read per request.
  */
 @RequestScoped
 public class OrderSupportTools {
@@ -50,6 +53,17 @@ public class OrderSupportTools {
     TomatoConfig config;
 
     private final List<String> toolsUsed = new ArrayList<>(3);
+    private final Map<UUID, Optional<OrderSupportProjection>> projectionCache = new HashMap<>(2);
+    private final Map<UUID, OfferStats> offerStatsCache = new HashMap<>(2);
+    private final Map<UUID, Optional<LiveRiderMeta>> riderMetaCache = new HashMap<>(2);
+
+    public void primeCache(UUID orderId, OrderSupportProjection projection, OfferStats stats, Optional<LiveRiderMeta> riderMeta) {
+        projectionCache.put(orderId, Optional.of(projection));
+        offerStatsCache.put(orderId, stats);
+        if (projection.riderId() != null) {
+            riderMetaCache.put(projection.riderId(), riderMeta);
+        }
+    }
 
     public List<String> getToolsUsed() {
         return List.copyOf(toolsUsed);
@@ -62,7 +76,7 @@ public class OrderSupportTools {
         if (id == null) {
             return new OrderStatusToolResult(false, "Invalid order_id UUID", null, null, null, null, false, null, null, null, null, null, null, null, null, null);
         }
-        Optional<OrderSupportProjection> opt = orderRepository.findSupportProjection(id);
+        Optional<OrderSupportProjection> opt = loadProjection(id);
         if (opt.isEmpty()) {
             return new OrderStatusToolResult(false, "Order not found", id, null, null, null, false, null, null, null, null, null, null, null, null, null);
         }
@@ -85,7 +99,7 @@ public class OrderSupportTools {
         if (id == null) {
             return new LiveLocationToolResult(false, "Invalid order_id UUID", null, false, false, null, null, null, null, null, null);
         }
-        Optional<OrderSupportProjection> opt = orderRepository.findSupportProjection(id);
+        Optional<OrderSupportProjection> opt = loadProjection(id);
         if (opt.isEmpty()) {
             return new LiveLocationToolResult(false, "Order not found", id, false, false, null, null, null, null, null, null);
         }
@@ -97,7 +111,7 @@ public class OrderSupportTools {
             return new LiveLocationToolResult(true, null, id, false, false, null, null, null, null, null, null);
         }
         Instant now = Instant.now();
-        Optional<LiveRiderMeta> metaOpt = locationService.getLiveMeta(o.riderId());
+        Optional<LiveRiderMeta> metaOpt = loadRiderMeta(o.riderId());
         if (metaOpt.isEmpty()) {
             return new LiveLocationToolResult(true, null, id, true, false, null, null, null, null, null, null);
         }
@@ -126,7 +140,7 @@ public class OrderSupportTools {
         if (id == null) {
             return new OrderTimelineToolResult(false, "Invalid order_id UUID", null, null, null, null, null, 0, 0, 0, null, null, 0.0);
         }
-        Optional<OrderSupportProjection> opt = orderRepository.findSupportProjection(id);
+        Optional<OrderSupportProjection> opt = loadProjection(id);
         if (opt.isEmpty()) {
             return new OrderTimelineToolResult(false, "Order not found", id, null, null, null, null, 0, 0, 0, null, null, 0.0);
         }
@@ -135,8 +149,8 @@ public class OrderSupportTools {
             return new OrderTimelineToolResult(false, "Access denied", id, null, null, null, null, 0, 0, 0, null, null, 0.0);
         }
         Instant now = Instant.now();
-        DispatchOfferRepository.OfferStats stats = offerRepository.findStatsByOrderId(id);
-        Optional<LiveRiderMeta> meta = o.riderId() != null ? locationService.getLiveMeta(o.riderId()) : Optional.empty();
+        OfferStats stats = offerStatsCache.computeIfAbsent(id, orderRepositoryId -> offerRepository.findStatsByOrderId(orderRepositoryId));
+        Optional<LiveRiderMeta> meta = o.riderId() != null ? loadRiderMeta(o.riderId()) : Optional.empty();
         Classification c = delayClassifier.classify(o, stats, meta, now);
         return new OrderTimelineToolResult(
                 true, null, id,
@@ -144,6 +158,14 @@ public class OrderSupportTools {
                 stats.totalOffers(), stats.expiredOffers(), stats.declinedOffers(),
                 c.reason(), c.explanation(), c.minutesDelayed()
         );
+    }
+
+    private Optional<OrderSupportProjection> loadProjection(UUID id) {
+        return projectionCache.computeIfAbsent(id, orderRepository::findSupportProjection);
+    }
+
+    private Optional<LiveRiderMeta> loadRiderMeta(UUID riderId) {
+        return riderMetaCache.computeIfAbsent(riderId, locationService::getLiveMeta);
     }
 
     private boolean canAccess(OrderSupportProjection o) {

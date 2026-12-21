@@ -24,7 +24,7 @@ public class PaymentEventRepository implements PanacheRepositoryBase<PaymentEven
             String status,
             Instant processedAt
     ) {
-        int inserted = getEntityManager().createNativeQuery("""
+        int inserted = getEntityManager().createNativeStatement("""
                         INSERT INTO payment_events
                             (id, event_id, event_type, order_id, amount, signature_timestamp, payload_json, status, processed_at)
                         VALUES
@@ -40,15 +40,15 @@ public class PaymentEventRepository implements PanacheRepositoryBase<PaymentEven
                 .setParameter("payload", payloadJson)
                 .setParameter("status", status)
                 .setParameter("processedAt", Timestamp.from(processedAt))
-                .executeUpdate();
+                .execute();
         return inserted == 1;
     }
 
     public int updateStatusByEventId(String eventId, String status) {
         return getEntityManager()
-                .createQuery("UPDATE PaymentEventEntity p SET p.status = :status WHERE p.eventId = :eventId")
+                .createStatement("UPDATE PaymentEventEntity p SET p.status = :status WHERE p.eventId = :eventId")
                 .setParameter("status", status)
                 .setParameter("eventId", eventId)
-                .executeUpdate();
+                .execute();
     }
 }

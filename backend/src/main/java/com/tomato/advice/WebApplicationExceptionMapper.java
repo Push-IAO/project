@@ -1,11 +1,10 @@
 package com.tomato.advice;
 
-import io.quarkus.security.ForbiddenException;
-import io.quarkus.security.UnauthorizedException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
+import tools.jackson.core.JacksonException;
 
 @Provider
 public class WebApplicationExceptionMapper implements ExceptionMapper<WebApplicationException> {
@@ -13,6 +12,9 @@ public class WebApplicationExceptionMapper implements ExceptionMapper<WebApplica
     @Override
     public Response toResponse(WebApplicationException e) {
         int status = e.getResponse() != null ? e.getResponse().getStatus() : 500;
+        if (status == 400 && hasJacksonCause(e)) {
+            return ErrorResponseBuilder.build(400, "INVALID_JSON", "Malformed JSON request payload");
+        }
         String code = switch (status) {
             case 400 -> "BAD_REQUEST";
             case 401 -> "UNAUTHORIZED";
@@ -27,19 +29,14 @@ public class WebApplicationExceptionMapper implements ExceptionMapper<WebApplica
         return ErrorResponseBuilder.build(status, code, message);
     }
 
-    @Provider
-    public static class QuarkusUnauthorizedMapper implements ExceptionMapper<UnauthorizedException> {
-        @Override
-        public Response toResponse(UnauthorizedException e) {
-            return ErrorResponseBuilder.build(401, "UNAUTHORIZED", "Authentication required");
+    private static boolean hasJacksonCause(Throwable t) {
+        Throwable curr = t;
+        while (curr != null) {
+            if (curr instanceof JacksonException) {
+                return true;
+            }
+            curr = curr.getCause();
         }
-    }
-
-    @Provider
-    public static class QuarkusForbiddenMapper implements ExceptionMapper<ForbiddenException> {
-        @Override
-        public Response toResponse(ForbiddenException e) {
-            return ErrorResponseBuilder.build(403, "FORBIDDEN", "Insufficient permissions for this action");
-        }
+        return false;
     }
 }

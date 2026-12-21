@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Producer side of the Redis Streams async dispatch queue.
+ * Producer side of the Redis Streams async dispatch queue and ZSET retry delay queue.
  * Orders are always enqueued here after commit—never dispatched inside HTTP request handlers.
  */
 @ApplicationScoped
@@ -34,19 +34,20 @@ public class DispatchQueueService {
     }
 
     public void enqueueOrder(UUID orderId, int attempt) {
-        enqueueOrder(orderId, attempt, 0L);
-    }
-
-    public void enqueueOrder(UUID orderId, int attempt, long notBeforeMs) {
         redis.stream(String.class).xadd(
                 RedisKeys.DISPATCH_STREAM,
                 Map.of(
                         "order_id", orderId.toString(),
                         "attempt", Integer.toString(attempt),
-                        "enqueued_at", Long.toString(System.currentTimeMillis()),
-                        "not_before_ms", Long.toString(notBeforeMs)
+                        "enqueued_at", Long.toString(System.currentTimeMillis())
                 )
         );
+    }
+
+    // Schedules delayed retries in a ZSET so the single stream consumer thread never blocks on sleep().
+    public void scheduleRetry(UUID orderId, int nextAttempt, long runAtMs) {
+        String member = orderId + ":" + nextAttempt;
+        redis.sortedSet(String.class).zadd(RedisKeys.DISPATCH_RETRY_ZSET, (double) runAtMs, member);
     }
 
     public void sendToDlq(UUID orderId, int attempt, String reason) {

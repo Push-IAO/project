@@ -32,28 +32,37 @@ import com.tomato.utils.OrderStateMachine;
 import com.tomato.utils.PayloadHasher;
 import com.tomato.utils.UuidV7;
 import io.quarkus.redis.datasource.RedisDataSource;
+import io.quarkus.redis.datasource.value.SetArgs;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Status;
 import jakarta.transaction.Synchronization;
 import jakarta.transaction.TransactionSynchronizationRegistry;
 import jakarta.transaction.Transactional;
+import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @ApplicationScoped
 public class OrderService {
 
+    private static final Logger LOG = Logger.getLogger(OrderService.class);
     private static final int IDEMPOTENCY_TTL_SECONDS = 86_400;
+    private static final int IDEMPOTENCY_LOCK_SECONDS = 30;
+    private static final int MAX_RESTAURANT_CACHE = 1_000;
+    private static final String LOCK_SENTINEL = "IN_PROGRESS";
 
     public record CreateOrderOutcome(OrderResponse order, boolean replayed) {
     }
+
+    // Small bounded cache for immutable restaurant pickup coordinates.
+    private final ConcurrentHashMap<UUID, RestaurantRepository.RestaurantCoords> restaurantCoordsCache = new ConcurrentHashMap<>();
 
     @Inject
     TomatoConfig config;
@@ -107,15 +116,48 @@ public class OrderService {
         }
         String key = idempotencyKey.trim();
         String requestHash = PayloadHasher.sha256Hex(json.toJson(req));
+        String redisKey = RedisKeys.idempotencyOrder(actorId, key);
 
-        // 1) Durable idempotency check (also catches concurrent retries via unique constraint).
+        // 1) Redis fast-path duplicate check / in-flight lock.
+        boolean lockAcquired = false;
+        try {
+            String cached = redis.value(String.class).get(redisKey);
+            if (cached != null && !LOCK_SENTINEL.equals(cached)) {
+                Optional<IdempotencyKeyEntity> dbRec = idempotencyKeyRepository.findByActorAndKey(actorId, key);
+                if (dbRec.isPresent()) {
+                    return replayOrConflict(dbRec.get(), requestHash);
+                }
+            } else if (LOCK_SENTINEL.equals(cached)) {
+                throw ApiException.conflict("IDEMPOTENCY_IN_PROGRESS", "A request with this Idempotency-Key is currently being processed");
+            }
+            lockAcquired = redis.value(String.class).setGet(redisKey, LOCK_SENTINEL, new SetArgs().nx().ex(IDEMPOTENCY_LOCK_SECONDS)) == null;
+            if (!lockAcquired) {
+                Optional<IdempotencyKeyEntity> dbRec = idempotencyKeyRepository.findByActorAndKey(actorId, key);
+                if (dbRec.isPresent()) {
+                    return replayOrConflict(dbRec.get(), requestHash);
+                }
+                throw ApiException.conflict("IDEMPOTENCY_IN_PROGRESS", "A request with this Idempotency-Key is currently being processed");
+            }
+        } catch (ApiException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            LOG.warnf("Redis idempotency lock unavailable, falling back to Postgres: %s", e.getMessage());
+        }
+
+        // Release temporary lock if transaction rolls back.
+        if (lockAcquired) {
+            registerRollbackCleanup(redisKey);
+        }
+
+        // 2) Durable Postgres idempotency check.
         Optional<IdempotencyKeyEntity> existing = idempotencyKeyRepository.findByActorAndKey(actorId, key);
         if (existing.isPresent()) {
+            UUID existingOrderId = existing.get().orderId;
+            runAfterCommit(() -> cacheIdempotencyInRedis(redisKey, existingOrderId));
             return replayOrConflict(existing.get(), requestHash);
         }
 
-        RestaurantRepository.RestaurantCoords restaurant = restaurantRepository.findCoordsById(req.restaurant_id())
-                .orElseThrow(() -> ApiException.notFound("RESTAURANT_NOT_FOUND", "Restaurant not found"));
+        RestaurantRepository.RestaurantCoords restaurant = resolveRestaurantCoords(req.restaurant_id());
 
         Instant now = Instant.now();
         UUID orderId = UuidV7.next();
@@ -150,21 +192,19 @@ public class OrderService {
         orderRepository.persist(order);
         orderRepository.flush();
 
-        // Insert idempotency row with ON CONFLICT DO NOTHING to survive simultaneous identical POSTs.
         boolean claimed = idempotencyKeyRepository.insertIfAbsent(UuidV7.next(), actorId, key, requestHash, orderId, now);
         if (!claimed) {
             IdempotencyKeyEntity winner = idempotencyKeyRepository.findByActorAndKey(actorId, key)
                     .orElseThrow(() -> ApiException.conflict("IDEMPOTENCY_CONFLICT", "Concurrent idempotent request conflict"));
-            // Remove the losing duplicate order row inside this transaction.
             orderRepository.delete(order);
+            runAfterCommit(() -> cacheIdempotencyInRedis(redisKey, winner.orderId));
             return replayOrConflict(winner, requestHash);
         }
 
         recordHistory(orderId, null, OrderStatus.PLACED, actorId, role, "order_created", now);
+        runAfterCommit(() -> cacheIdempotencyInRedis(redisKey, orderId));
 
-        OrderResponse response = toResponse(order, Optional.empty(), null);
-        cacheIdempotencyInRedis(actorId, key, orderId);
-        return new CreateOrderOutcome(response, false);
+        return new CreateOrderOutcome(toResponse(order, Optional.empty(), null), false);
     }
 
     public OrderResponse getOrder(UUID orderId, UUID actorId, Role role) {
@@ -237,7 +277,17 @@ public class OrderService {
 
         recordHistory(orderId, from, to, actorId, role, req.reason(), now);
 
-        if (to == OrderStatus.CANCELLED) {
+        if (to == OrderStatus.PICKED_UP && order.riderId != null) {
+            UUID riderId = order.riderId;
+            double pLat = order.pickupLat, pLng = order.pickupLng, dLat = order.dropoffLat, dLng = order.dropoffLng;
+            runAfterCommit(() -> {
+                try {
+                    locationService.cacheActiveOrderCoords(riderId, orderId, OrderStatus.PICKED_UP, pLat, pLng, dLat, dLng);
+                } catch (RuntimeException e) {
+                    LOG.warnf("Failed updating active coords cache for order %s: %s", orderId, e.getMessage());
+                }
+            });
+        } else if (to == OrderStatus.CANCELLED) {
             offerRepository.cancelAllPendingOffersForOrder(orderId, now);
             if (order.riderId != null) {
                 releaseRiderSlotAfterCommit(order.riderId, orderId);
@@ -274,6 +324,19 @@ public class OrderService {
         return toResponse(order, riderMeta, eta);
     }
 
+    private RestaurantRepository.RestaurantCoords resolveRestaurantCoords(UUID restaurantId) {
+        RestaurantRepository.RestaurantCoords cached = restaurantCoordsCache.get(restaurantId);
+        if (cached != null) {
+            return cached;
+        }
+        RestaurantRepository.RestaurantCoords found = restaurantRepository.findCoordsById(restaurantId)
+                .orElseThrow(() -> ApiException.notFound("RESTAURANT_NOT_FOUND", "Restaurant not found"));
+        if (restaurantCoordsCache.size() < MAX_RESTAURANT_CACHE) {
+            restaurantCoordsCache.put(restaurantId, found);
+        }
+        return found;
+    }
+
     private CreateOrderOutcome replayOrConflict(IdempotencyKeyEntity existing, String requestHash) {
         if (!existing.requestHash.equals(requestHash)) {
             throw ApiException.conflict("IDEMPOTENCY_CONFLICT",
@@ -290,10 +353,34 @@ public class OrderService {
             try {
                 lua.eval(
                         RedisScripts.RELEASE_RIDER_SLOT,
-                        List.of(RedisKeys.riderMeta(riderId), RedisKeys.riderActiveOrders(riderId)),
+                        List.of(
+                                RedisKeys.riderMeta(riderId),
+                                RedisKeys.riderActiveOrders(riderId),
+                                RedisKeys.riderActiveCoords(riderId)
+                        ),
                         List.of(orderId.toString())
                 );
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
+                LOG.warnf("Failed releasing rider %s slot in Redis for order %s: %s", riderId, orderId, e.getMessage());
+            }
+        });
+    }
+
+    private void registerRollbackCleanup(String redisKey) {
+        txSync.registerInterposedSynchronization(new Synchronization() {
+            @Override
+            public void beforeCompletion() {
+            }
+
+            @Override
+            public void afterCompletion(int status) {
+                if (status != Status.STATUS_COMMITTED) {
+                    try {
+                        redis.key(String.class).del(redisKey);
+                    } catch (RuntimeException e) {
+                        LOG.warnf("Failed clearing Redis idempotency lock %s: %s", redisKey, e.getMessage());
+                    }
+                }
             }
         });
     }
@@ -313,14 +400,11 @@ public class OrderService {
         });
     }
 
-    private void cacheIdempotencyInRedis(UUID actorId, String key, UUID orderId) {
+    private void cacheIdempotencyInRedis(String redisKey, UUID orderId) {
         try {
-            redis.value(String.class).setex(
-                    RedisKeys.idempotencyOrder(actorId, key),
-                    Duration.ofSeconds(IDEMPOTENCY_TTL_SECONDS).toSeconds(),
-                    orderId.toString()
-            );
-        } catch (RuntimeException ignored) {
+            redis.value(String.class).setex(redisKey, IDEMPOTENCY_TTL_SECONDS, orderId.toString());
+        } catch (RuntimeException e) {
+            LOG.warnf("Failed caching idempotency key %s in Redis: %s", redisKey, e.getMessage());
         }
     }
 

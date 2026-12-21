@@ -9,6 +9,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -74,28 +75,24 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
     }
 
     public Optional<OrderDispatchSummary> findDispatchSummary(UUID orderId) {
-        Object[] row = (Object[]) getEntityManager()
+        return getEntityManager()
                 .createQuery("""
                         SELECT o.id, o.status, o.riderId, o.pickupLat, o.pickupLng, o.dropoffLat, o.dropoffLng
                         FROM OrderEntity o
                         WHERE o.id = :id
-                        """)
+                        """, Object[].class)
                 .setParameter("id", orderId)
                 .getResultStream()
                 .findFirst()
-                .orElse(null);
-        if (row == null) {
-            return Optional.empty();
-        }
-        return Optional.of(new OrderDispatchSummary(
-                (UUID) row[0], (OrderStatus) row[1], (UUID) row[2],
-                (Double) row[3], (Double) row[4], (Double) row[5], (Double) row[6]
-        ));
+                .map(row -> new OrderDispatchSummary(
+                        (UUID) row[0], (OrderStatus) row[1], (UUID) row[2],
+                        (Double) row[3], (Double) row[4], (Double) row[5], (Double) row[6]
+                ));
     }
 
     // Single embedded SQL joining orders + restaurants for AI support & delay classification.
     public Optional<OrderSupportProjection> findSupportProjection(UUID orderId) {
-        Object[] row = (Object[]) getEntityManager().createNativeQuery("""
+        return getEntityManager().createNativeQuery("""
                         SELECT o.id, o.customer_id, o.restaurant_id, r.name, o.rider_id,
                                o.status, o.payment_status, o.total,
                                o.pickup_lat, o.pickup_lng, o.dropoff_lat, o.dropoff_lng,
@@ -105,51 +102,45 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
                         FROM orders o
                         JOIN restaurants r ON r.id = o.restaurant_id
                         WHERE o.id = :id
-                        """)
+                        """, Object[].class)
                 .setParameter("id", orderId)
                 .getResultStream()
                 .findFirst()
-                .orElse(null);
-        if (row == null) {
-            return Optional.empty();
-        }
-        return Optional.of(new OrderSupportProjection(
-                (UUID) row[0],
-                (UUID) row[1],
-                (UUID) row[2],
-                (String) row[3],
-                (UUID) row[4],
-                OrderStatus.valueOf((String) row[5]),
-                PaymentStatus.valueOf((String) row[6]),
-                (BigDecimal) row[7],
-                ((Number) row[8]).doubleValue(),
-                ((Number) row[9]).doubleValue(),
-                ((Number) row[10]).doubleValue(),
-                ((Number) row[11]).doubleValue(),
-                (String) row[12],
-                toInstant(row[13]),
-                toInstant(row[14]),
-                toInstant(row[15]),
-                toInstant(row[16]),
-                toInstant(row[17]),
-                toInstant(row[18]),
-                toInstant(row[19]),
-                toInstant(row[20]),
-                toInstant(row[21])
-        ));
+                .map(row -> new OrderSupportProjection(
+                        (UUID) row[0],
+                        (UUID) row[1],
+                        (UUID) row[2],
+                        (String) row[3],
+                        (UUID) row[4],
+                        OrderStatus.valueOf((String) row[5]),
+                        PaymentStatus.valueOf((String) row[6]),
+                        (BigDecimal) row[7],
+                        ((Number) row[8]).doubleValue(),
+                        ((Number) row[9]).doubleValue(),
+                        ((Number) row[10]).doubleValue(),
+                        ((Number) row[11]).doubleValue(),
+                        (String) row[12],
+                        toInstant(row[13]),
+                        toInstant(row[14]),
+                        toInstant(row[15]),
+                        toInstant(row[16]),
+                        toInstant(row[17]),
+                        toInstant(row[18]),
+                        toInstant(row[19]),
+                        toInstant(row[20]),
+                        toInstant(row[21])
+                ));
     }
 
-    @SuppressWarnings("unchecked")
     public List<ActiveRiderOrder> findActiveOrdersByRider(UUID riderId) {
-        List<Object[]> rows = getEntityManager()
+        return getEntityManager()
                 .createQuery("""
                         SELECT o.id, o.status, o.paymentStatus, o.pickupLat, o.pickupLng, o.dropoffLat, o.dropoffLng
                         FROM OrderEntity o
                         WHERE o.riderId = :riderId AND o.status IN ('READY', 'PICKED_UP')
-                        """)
+                        """, Object[].class)
                 .setParameter("riderId", riderId)
-                .getResultList();
-        return rows.stream()
+                .getResultStream()
                 .map(row -> new ActiveRiderOrder(
                         (UUID) row[0], (OrderStatus) row[1], (PaymentStatus) row[2],
                         (Double) row[3], (Double) row[4], (Double) row[5], (Double) row[6]
@@ -159,7 +150,7 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
 
     // Double-barrier guard: guarantees no two riders can ever be assigned to the same order.
     public boolean atomicAssignRider(UUID orderId, UUID riderId, Instant now) {
-        int updated = getEntityManager().createNativeQuery("""
+        int updated = getEntityManager().createNativeStatement("""
                         UPDATE orders
                         SET rider_id = :riderId, assigned_at = :now, updated_at = :now, version = version + 1
                         WHERE id = :orderId AND rider_id IS NULL AND status = 'READY'
@@ -167,12 +158,12 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
                 .setParameter("riderId", riderId)
                 .setParameter("orderId", orderId)
                 .setParameter("now", Timestamp.from(now))
-                .executeUpdate();
+                .execute();
         return updated == 1;
     }
 
     public boolean atomicMarkPaymentSucceeded(UUID orderId, Instant now) {
-        int updated = getEntityManager().createNativeQuery("""
+        int updated = getEntityManager().createNativeStatement("""
                         UPDATE orders
                         SET payment_status = 'SUCCEEDED',
                             paid_at = COALESCE(paid_at, :now),
@@ -182,7 +173,7 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
                         """)
                 .setParameter("orderId", orderId)
                 .setParameter("now", Timestamp.from(now))
-                .executeUpdate();
+                .execute();
         return updated == 1;
     }
 
@@ -196,7 +187,7 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
         if (value instanceof Timestamp ts) {
             return ts.toInstant();
         }
-        if (value instanceof java.time.OffsetDateTime odt) {
+        if (value instanceof OffsetDateTime odt) {
             return odt.toInstant();
         }
         return Instant.parse(value.toString());

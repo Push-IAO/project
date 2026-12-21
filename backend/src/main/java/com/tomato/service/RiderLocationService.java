@@ -9,14 +9,17 @@ import com.tomato.dtos.RiderDtos.LiveRiderMeta;
 import com.tomato.dtos.RiderDtos.RiderLocationRequest;
 import com.tomato.dtos.RiderDtos.RiderLocationResponse;
 import com.tomato.entities.OrderStatus;
+import com.tomato.entities.PaymentStatus;
 import com.tomato.repositories.OrderRepository;
 import com.tomato.repositories.RiderRepository;
 import com.tomato.repositories.RiderRepository.RiderLocationSnapshot;
 import com.tomato.utils.EtaCalculator;
 import com.tomato.utils.EtaCalculator.EtaEstimate;
+import io.quarkus.redis.datasource.ReactiveRedisDataSource;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.sortedset.ScoreRange;
 import io.quarkus.scheduler.Scheduled;
+import io.smallrye.mutiny.Uni;
 import io.vertx.redis.client.Response;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -33,7 +36,7 @@ import java.util.UUID;
 
 /**
  * High-frequency rider location ingestion backed by Redis GEO + HASH + heartbeat ZSET.
- * Postgres is only updated via periodic dirty batch flushes and offline eviction sweeps.
+ * Normal pings take 1 Redis RTT and 0 Postgres reads (active order coords are cached in Redis).
  */
 @ApplicationScoped
 public class RiderLocationService {
@@ -46,6 +49,9 @@ public class RiderLocationService {
 
     @Inject
     RedisDataSource redis;
+
+    @Inject
+    ReactiveRedisDataSource reactiveRedis;
 
     @Inject
     RedisLuaExecutor lua;
@@ -63,22 +69,12 @@ public class RiderLocationService {
         Instant now = Instant.now();
         long nowMs = now.toEpochMilli();
         String metaKey = RedisKeys.riderMeta(riderId);
+        List<String> keys = List.of(RedisKeys.RIDERS_GEO, RedisKeys.RIDERS_HEARTBEAT, metaKey, RedisKeys.RIDERS_DIRTY);
 
-        // Cold-start capacity lookup from Postgres only if Redis hash does not know capacity yet.
-        int fallbackCapacity = 2;
-        if (redis.hash(String.class).hget(metaKey, "capacity") == null) {
-            RiderRepository.RiderCapacityView view = riderRepository.findCapacityView(riderId)
-                    .orElseThrow(() -> ApiException.notFound("RIDER_NOT_FOUND", "Rider not found"));
-            fallbackCapacity = view.capacity();
-            redis.hash(String.class).hset(metaKey, Map.of(
-                    "capacity", String.valueOf(view.capacity()),
-                    "active_orders", String.valueOf(view.activeOrders())
-            ));
-        }
-
+        // 1-RTT fast path: Lua returns -1 only on cold miss when capacity is not cached yet.
         Response resp = lua.eval(
                 RedisScripts.PING_LOCATION,
-                List.of(RedisKeys.RIDERS_GEO, RedisKeys.RIDERS_HEARTBEAT, metaKey, RedisKeys.RIDERS_DIRTY),
+                keys,
                 List.of(
                         riderId.toString(),
                         Double.toString(req.lng()),
@@ -86,11 +82,31 @@ public class RiderLocationService {
                         Long.toString(nowMs),
                         req.heading() != null ? Double.toString(req.heading()) : "0",
                         req.speed_kmh() != null ? Double.toString(req.speed_kmh()) : "0",
-                        Integer.toString(fallbackCapacity),
-                        Integer.toString(META_TTL_SECONDS)
+                        Integer.toString(META_TTL_SECONDS),
+                        "-1"
                 )
         );
-        int activeOrders = resp != null ? resp.toInteger() : 0;
+        int activeOrders = resp != null ? resp.toInteger() : -1;
+
+        if (activeOrders == -1) {
+            RiderRepository.RiderCapacityView view = riderRepository.findCapacityView(riderId)
+                    .orElseThrow(() -> ApiException.notFound("RIDER_NOT_FOUND", "Rider not found"));
+            resp = lua.eval(
+                    RedisScripts.PING_LOCATION,
+                    keys,
+                    List.of(
+                            riderId.toString(),
+                            Double.toString(req.lng()),
+                            Double.toString(req.lat()),
+                            Long.toString(nowMs),
+                            req.heading() != null ? Double.toString(req.heading()) : "0",
+                            req.speed_kmh() != null ? Double.toString(req.speed_kmh()) : "0",
+                            Integer.toString(META_TTL_SECONDS),
+                            Integer.toString(view.capacity())
+                    )
+            );
+            activeOrders = resp != null ? resp.toInteger() : 0;
+        }
 
         if (activeOrders > 0) {
             publishActiveOrderUpdates(riderId, req.lat(), req.lng(), now);
@@ -118,19 +134,24 @@ public class RiderLocationService {
         ));
     }
 
-    public void syncCapacityToRedis(UUID riderId, int capacity, int activeOrders) {
-        String metaKey = RedisKeys.riderMeta(riderId);
-        redis.hash(String.class).hset(metaKey, Map.of(
-                "capacity", String.valueOf(capacity),
-                "active_orders", String.valueOf(activeOrders)
-        ));
-        redis.key(String.class).expire(metaKey, META_TTL_SECONDS);
+    public void cacheActiveOrderCoords(
+            UUID riderId, UUID orderId, OrderStatus status,
+            double pickupLat, double pickupLng, double dropoffLat, double dropoffLng
+    ) {
+        String key = RedisKeys.riderActiveCoords(riderId);
+        String encoded = status.name() + "|" + pickupLat + "|" + pickupLng + "|" + dropoffLat + "|" + dropoffLng;
+        redis.hash(String.class).hset(key, orderId.toString(), encoded);
+        redis.key(String.class).expire(key, META_TTL_SECONDS);
+    }
+
+    public void removeActiveOrderCoords(UUID riderId, UUID orderId) {
+        redis.hash(String.class).hdel(RedisKeys.riderActiveCoords(riderId), orderId.toString());
     }
 
     // Sweeps riders silent for >= riderOfflineSeconds (default 60s) and marks them offline atomically.
     @Scheduled(every = "5s")
     @Transactional
-    void sweepOfflineRiders() {
+    public void sweepOfflineRiders() {
         long cutoffMs = System.currentTimeMillis() - (config.dispatch().riderOfflineSeconds() * 1000L);
         List<String> staleIds;
         try {
@@ -166,34 +187,47 @@ public class RiderLocationService {
         }
     }
 
-    // Periodically persists last-known positions of pinged riders to Postgres in a single unnest() batch.
+    // Pipelines Redis HGETALL reads and persists dirty positions in a single PostgreSQL unnest() batch.
     @Scheduled(every = "30s")
     @Transactional
-    void flushDirtyLocations() {
+    public void flushDirtyLocations() {
         Set<String> dirtyIds;
         try {
             dirtyIds = redis.set(String.class).spop(RedisKeys.RIDERS_DIRTY, 200);
         } catch (RuntimeException e) {
+            LOG.warnf("Dirty location flush skipped: %s", e.getMessage());
             return;
         }
         if (dirtyIds == null || dirtyIds.isEmpty()) {
             return;
         }
-        List<RiderLocationSnapshot> snapshots = new ArrayList<>(dirtyIds.size());
+
+        List<UUID> riderIds = new ArrayList<>(dirtyIds.size());
+        List<Uni<Map<String, String>>> fetches = new ArrayList<>(dirtyIds.size());
         for (String rawId : dirtyIds) {
             try {
                 UUID riderId = UUID.fromString(rawId);
-                Map<String, String> meta = redis.hash(String.class).hgetall(RedisKeys.riderMeta(riderId));
-                if (meta != null && meta.containsKey("lat") && meta.containsKey("lng")) {
-                    long lastSeenMs = parseLong(meta.get("last_seen_ms"), System.currentTimeMillis());
-                    snapshots.add(new RiderLocationSnapshot(
-                            riderId,
-                            parseDouble(meta.get("lat"), 0.0),
-                            parseDouble(meta.get("lng"), 0.0),
-                            Instant.ofEpochMilli(lastSeenMs)
-                    ));
-                }
-            } catch (RuntimeException ignored) {
+                riderIds.add(riderId);
+                fetches.add(reactiveRedis.hash(String.class).hgetall(RedisKeys.riderMeta(riderId)));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (fetches.isEmpty()) {
+            return;
+        }
+
+        List<Map<String, String>> metas = Uni.join().all(fetches).andCollectFailures().await().indefinitely();
+        List<RiderLocationSnapshot> snapshots = new ArrayList<>(riderIds.size());
+        for (int i = 0; i < riderIds.size(); i++) {
+            Map<String, String> meta = metas.get(i);
+            if (meta != null && meta.containsKey("lat") && meta.containsKey("lng")) {
+                long lastSeenMs = parseLong(meta.get("last_seen_ms"), System.currentTimeMillis());
+                snapshots.add(new RiderLocationSnapshot(
+                        riderIds.get(i),
+                        parseDouble(meta.get("lat"), 0.0),
+                        parseDouble(meta.get("lng"), 0.0),
+                        Instant.ofEpochMilli(lastSeenMs)
+                ));
             }
         }
         if (!snapshots.isEmpty()) {
@@ -202,31 +236,55 @@ public class RiderLocationService {
     }
 
     private void publishActiveOrderUpdates(UUID riderId, double lat, double lng, Instant now) {
-        List<OrderRepository.ActiveRiderOrder> activeOrders = orderRepository.findActiveOrdersByRider(riderId);
+        String coordsKey = RedisKeys.riderActiveCoords(riderId);
+        Map<String, String> cached = redis.hash(String.class).hgetall(coordsKey);
+
         double speed = config.dispatch().avgSpeedKmh();
         double factor = config.dispatch().roadFactor();
 
-        for (OrderRepository.ActiveRiderOrder order : activeOrders) {
-            EtaEstimate eta = order.status() == OrderStatus.READY
-                    ? EtaCalculator.estimatePickupAndDropoff(lat, lng, order.pickupLat(), order.pickupLng(),
-                    order.dropoffLat(), order.dropoffLng(), speed, factor, now)
-                    : EtaCalculator.estimateSingleLeg(lat, lng, order.dropoffLat(), order.dropoffLng(),
-                    speed, factor, now);
-
-            trackingHub.publish(new OrderTrackingEvent(
-                    "location",
-                    order.id(),
-                    order.status(),
-                    order.paymentStatus(),
-                    riderId,
-                    lat,
-                    lng,
-                    true,
-                    eta.etaSeconds(),
-                    eta.etaAt(),
-                    now
-            ));
+        if (cached != null && !cached.isEmpty()) {
+            for (Map.Entry<String, String> entry : cached.entrySet()) {
+                String[] parts = entry.getValue().split("\\|");
+                if (parts.length != 5) {
+                    continue;
+                }
+                try {
+                    UUID orderId = UUID.fromString(entry.getKey());
+                    OrderStatus status = OrderStatus.valueOf(parts[0]);
+                    double pLat = Double.parseDouble(parts[1]);
+                    double pLng = Double.parseDouble(parts[2]);
+                    double dLat = Double.parseDouble(parts[3]);
+                    double dLng = Double.parseDouble(parts[4]);
+                    emitLocationEvent(orderId, status, PaymentStatus.SUCCEEDED, riderId, lat, lng, pLat, pLng, dLat, dLng, speed, factor, now);
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+            return;
         }
+
+        // Cold cache fallback: warm Redis active order coords from Postgres once.
+        List<OrderRepository.ActiveRiderOrder> activeOrders = orderRepository.findActiveOrdersByRider(riderId);
+        for (OrderRepository.ActiveRiderOrder order : activeOrders) {
+            cacheActiveOrderCoords(riderId, order.id(), order.status(),
+                    order.pickupLat(), order.pickupLng(), order.dropoffLat(), order.dropoffLng());
+            emitLocationEvent(order.id(), order.status(), order.paymentStatus(), riderId, lat, lng,
+                    order.pickupLat(), order.pickupLng(), order.dropoffLat(), order.dropoffLng(), speed, factor, now);
+        }
+    }
+
+    private void emitLocationEvent(
+            UUID orderId, OrderStatus status, PaymentStatus paymentStatus, UUID riderId,
+            double lat, double lng, double pickupLat, double pickupLng, double dropoffLat, double dropoffLng,
+            double speed, double factor, Instant now
+    ) {
+        EtaEstimate eta = status == OrderStatus.READY
+                ? EtaCalculator.estimatePickupAndDropoff(lat, lng, pickupLat, pickupLng, dropoffLat, dropoffLng, speed, factor, now)
+                : EtaCalculator.estimateSingleLeg(lat, lng, dropoffLat, dropoffLng, speed, factor, now);
+
+        trackingHub.publish(new OrderTrackingEvent(
+                "location", orderId, status, paymentStatus, riderId,
+                lat, lng, true, eta.etaSeconds(), eta.etaAt(), now
+        ));
     }
 
     private static double parseDouble(String raw, double fallback) {

@@ -29,9 +29,25 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .getResultList();
     }
 
+    public Optional<UUID> findPendingOrderIdForRider(UUID offerId, UUID riderId, Instant now) {
+        return getEntityManager()
+                .createQuery("""
+                        SELECT d.orderId FROM DispatchOfferEntity d
+                        WHERE d.id = :offerId
+                          AND d.riderId = :riderId
+                          AND d.status = 'PENDING'
+                          AND d.expiresAt > :now
+                        """, UUID.class)
+                .setParameter("offerId", offerId)
+                .setParameter("riderId", riderId)
+                .setParameter("now", now)
+                .getResultStream()
+                .findFirst();
+    }
+
     // Single round-trip atomic acceptance checking ownership, PENDING state, and 30s expiry.
     public Optional<UUID> atomicAcceptOffer(UUID offerId, UUID riderId, Instant now) {
-        Object result = getEntityManager().createNativeQuery("""
+        return getEntityManager().createNativeQuery("""
                         UPDATE dispatch_offers
                         SET status = 'ACCEPTED', responded_at = :now
                         WHERE id = :offerId
@@ -39,36 +55,32 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                           AND status = 'PENDING'
                           AND expires_at > :now
                         RETURNING order_id
-                        """)
+                        """, UUID.class)
                 .setParameter("offerId", offerId)
                 .setParameter("riderId", riderId)
                 .setParameter("now", Timestamp.from(now))
                 .getResultStream()
-                .findFirst()
-                .orElse(null);
-        return Optional.ofNullable((UUID) result);
+                .findFirst();
     }
 
     public Optional<UUID> atomicDeclineOffer(UUID offerId, UUID riderId, Instant now) {
-        Object result = getEntityManager().createNativeQuery("""
+        return getEntityManager().createNativeQuery("""
                         UPDATE dispatch_offers
                         SET status = 'DECLINED', responded_at = :now
                         WHERE id = :offerId
                           AND rider_id = :riderId
                           AND status = 'PENDING'
                         RETURNING order_id
-                        """)
+                        """, UUID.class)
                 .setParameter("offerId", offerId)
                 .setParameter("riderId", riderId)
                 .setParameter("now", Timestamp.from(now))
                 .getResultStream()
-                .findFirst()
-                .orElse(null);
-        return Optional.ofNullable((UUID) result);
+                .findFirst();
     }
 
     public int cancelOtherPendingOffers(UUID orderId, UUID acceptedOfferId, Instant now) {
-        return getEntityManager().createNativeQuery("""
+        return getEntityManager().createNativeStatement("""
                         UPDATE dispatch_offers
                         SET status = 'CANCELLED', responded_at = :now
                         WHERE order_id = :orderId AND id <> :acceptedOfferId AND status = 'PENDING'
@@ -76,18 +88,18 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .setParameter("orderId", orderId)
                 .setParameter("acceptedOfferId", acceptedOfferId)
                 .setParameter("now", Timestamp.from(now))
-                .executeUpdate();
+                .execute();
     }
 
     public int cancelAllPendingOffersForOrder(UUID orderId, Instant now) {
-        return getEntityManager().createNativeQuery("""
+        return getEntityManager().createNativeStatement("""
                         UPDATE dispatch_offers
                         SET status = 'CANCELLED', responded_at = :now
                         WHERE order_id = :orderId AND status = 'PENDING'
                         """)
                 .setParameter("orderId", orderId)
                 .setParameter("now", Timestamp.from(now))
-                .executeUpdate();
+                .execute();
     }
 
     // Batch expire timed-out offers in one UPDATE statement.
@@ -96,26 +108,26 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
             return 0;
         }
         return getEntityManager()
-                .createQuery("""
+                .createStatement("""
                         UPDATE DispatchOfferEntity d
                         SET d.status = 'EXPIRED', d.respondedAt = :now
                         WHERE d.id IN :ids AND d.status = 'PENDING'
                         """)
                 .setParameter("now", now)
                 .setParameter("ids", offerIds)
-                .executeUpdate();
+                .execute();
     }
 
     // Single aggregate query powering ops delay classification and AI support tool.
     public OfferStats findStatsByOrderId(UUID orderId) {
-        Object[] row = (Object[]) getEntityManager().createNativeQuery("""
+        Object[] row = getEntityManager().createNativeQuery("""
                         SELECT COUNT(*),
                                COUNT(*) FILTER (WHERE status = 'EXPIRED'),
                                COUNT(*) FILTER (WHERE status = 'DECLINED'),
                                COUNT(*) FILTER (WHERE status = 'PENDING')
                         FROM dispatch_offers
                         WHERE order_id = :orderId
-                        """)
+                        """, Object[].class)
                 .setParameter("orderId", orderId)
                 .getSingleResult();
         return new OfferStats(
@@ -127,7 +139,7 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
     }
 
     public boolean insertPendingOfferIfAbsent(DispatchOfferEntity offer) {
-        int inserted = getEntityManager().createNativeQuery("""
+        int inserted = getEntityManager().createNativeStatement("""
                         INSERT INTO dispatch_offers (id, order_id, rider_id, status, distance_km, expires_at, created_at)
                         VALUES (:id, :orderId, :riderId, 'PENDING', :distanceKm, :expiresAt, :createdAt)
                         ON CONFLICT (order_id, rider_id) WHERE status = 'PENDING' DO NOTHING
@@ -138,7 +150,7 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .setParameter("distanceKm", offer.distanceKm)
                 .setParameter("expiresAt", Timestamp.from(offer.expiresAt))
                 .setParameter("createdAt", Timestamp.from(offer.createdAt))
-                .executeUpdate();
+                .execute();
         return inserted == 1;
     }
 }

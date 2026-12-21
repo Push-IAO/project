@@ -17,7 +17,7 @@ public class IdempotencyKeyRepository implements PanacheRepositoryBase<Idempoten
     }
 
     public boolean insertIfAbsent(UUID id, UUID actorId, String key, String requestHash, UUID orderId, Instant now) {
-        int inserted = getEntityManager().createNativeQuery("""
+        int inserted = getEntityManager().createNativeStatement("""
                         INSERT INTO idempotency_keys (id, actor_id, idempotency_key, request_hash, order_id, created_at)
                         VALUES (:id, :actorId, :key, :hash, :orderId, :now)
                         ON CONFLICT (actor_id, idempotency_key) DO NOTHING
@@ -28,7 +28,7 @@ public class IdempotencyKeyRepository implements PanacheRepositoryBase<Idempoten
                 .setParameter("hash", requestHash)
                 .setParameter("orderId", orderId)
                 .setParameter("now", Timestamp.from(now))
-                .executeUpdate();
+                .execute();
         return inserted == 1;
     }
 }
