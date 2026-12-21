@@ -1,0 +1,28 @@
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Quarkus / Maven
+.quarkus/
+backend/target/
+backend/*.log
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+
+# Env & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Redis local data
+redis/data/
+*.rdb
+*.aof
