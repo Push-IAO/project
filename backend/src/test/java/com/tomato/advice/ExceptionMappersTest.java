@@ -14,6 +14,8 @@ import tools.jackson.core.exc.StreamReadException;
 
 import java.sql.SQLException;
 import java.time.format.DateTimeParseException;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -59,6 +61,18 @@ class ExceptionMappersTest {
         FallbackExceptionMapper fallback = new FallbackExceptionMapper();
         assertEquals(400, fallback.toResponse(new DateTimeParseException("bad", "xyz", 0)).getStatus());
         assertEquals(400, fallback.toResponse(new IllegalArgumentException("bad arg")).getStatus());
-        assertEquals(500, fallback.toResponse(new RuntimeException("secret stack")).getStatus());
+
+        Logger fallbackLogger = Logger.getLogger(FallbackExceptionMapper.class.getName());
+        Level previousLevel = fallbackLogger.getLevel();
+        fallbackLogger.setLevel(Level.OFF);
+        try {
+            Response err = fallback.toResponse(new RuntimeException("secret stack"));
+            assertEquals(500, err.getStatus());
+            ApiErrorResponse body = (ApiErrorResponse) err.getEntity();
+            assertEquals("INTERNAL_ERROR", body.code());
+            assertEquals("An unexpected error occurred", body.message());
+        } finally {
+            fallbackLogger.setLevel(previousLevel);
+        }
     }
 }
