@@ -62,8 +62,16 @@ public class PaymentWebhookService {
         BigDecimal amount = event.data() != null ? event.data().amount() : null;
         String payloadJson = new String(rawBody, StandardCharsets.UTF_8);
 
+        // Check order existence before inserting FK column so unknown order_ids still keep an audit row and return 404.
+        UUID fkOrderId = orderId;
+        boolean orderMissing = false;
+        if (orderId != null && orderRepository.count("id = ?1", orderId) == 0) {
+            fkOrderId = null;
+            orderMissing = true;
+        }
+
         // Commit audit row in its own transaction so rejected events keep their audit trail.
-        boolean inserted = recordReceivedEvent(event.id(), event.type(), orderId, amount, verification.timestamp(), payloadJson, now);
+        boolean inserted = recordReceivedEvent(event.id(), event.type(), fkOrderId, amount, verification.timestamp(), payloadJson, now);
         if (!inserted) {
             return new PaymentWebhookAck(true, true, event.id(), "DUPLICATE");
         }
@@ -76,6 +84,11 @@ public class PaymentWebhookService {
         if (orderId == null || amount == null) {
             markAuditStatus(event.id(), "INVALID_DATA");
             throw ApiException.badRequest("INVALID_PAYMENT_DATA", "payment.succeeded requires data.order_id and data.amount");
+        }
+
+        if (orderMissing) {
+            markAuditStatus(event.id(), "ORDER_NOT_FOUND");
+            throw ApiException.notFound("ORDER_NOT_FOUND", "Order not found for payment webhook");
         }
 
         OrderTrackingEvent trackingEvent = applyPaymentSuccess(event.id(), orderId, amount, now);
