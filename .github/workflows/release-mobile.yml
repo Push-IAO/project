@@ -6,9 +6,6 @@ on:
     paths:
       - "mobile/**"
       - ".github/workflows/release-mobile.yml"
-    tags:
-      - "mobile-v*"
-      - "v*"
   workflow_dispatch:
     inputs:
       release_tag:
