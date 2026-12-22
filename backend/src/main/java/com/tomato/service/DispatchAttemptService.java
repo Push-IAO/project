@@ -260,6 +260,8 @@ public class DispatchAttemptService {
                 redis.sortedSet(String.class).zrem(RedisKeys.DISPATCH_OFFER_DEADLINES, deadlineMember);
                 redis.key(String.class).del(RedisKeys.dispatchOffer(offerId));
                 redis.set(String.class).srem(pendingKey, offerId.toString());
+                redis.set(String.class).srem(RedisKeys.dispatchTried(orderId), best.rawRiderId());
+                return; // another worker already holds the live offer for this order
             }
         }
 

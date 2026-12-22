@@ -1,5 +1,6 @@
 package com.tomato.filter;
 
+import com.tomato.config.TomatoConfig;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,5 +33,36 @@ class RateLimitFilterTest {
         assertEquals("location", RateLimitFilter.resolveBucket("POST", "/api/riders/abc/location"));
         assertEquals("support", RateLimitFilter.resolveBucket("POST", "/api/support/ask"));
         assertEquals("default", RateLimitFilter.resolveBucket("GET", "/api/ops/surge"));
+    }
+
+    @Test
+    void resolvesConfiguredBucketLimits() {
+        RateLimitFilter filter = new RateLimitFilter();
+        filter.config = new TomatoConfig() {
+            @Override public JwtConfig jwt() { return null; }
+            @Override public PaymentsConfig payments() { return null; }
+            @Override public EvalConfig eval() { return null; }
+            @Override public DispatchConfig dispatch() { return null; }
+            @Override public BatchingConfig batching() { return null; }
+            @Override public SurgeConfig surge() { return null; }
+            @Override public AiConfig ai() { return null; }
+            @Override
+            public RateLimitConfig rateLimit() {
+                return new RateLimitConfig() {
+                    @Override public boolean enabled() { return true; }
+                    @Override public int windowSeconds() { return 60; }
+                    @Override public int authLimit() { return 20; }
+                    @Override public int ordersLimit() { return 30; }
+                    @Override public int locationLimit() { return 60; }
+                    @Override public int supportLimit() { return 10; }
+                    @Override public int defaultLimit() { return 300; }
+                };
+            }
+        };
+        assertEquals(20, filter.resolveLimit("auth"));
+        assertEquals(30, filter.resolveLimit("orders"));
+        assertEquals(60, filter.resolveLimit("location"));
+        assertEquals(10, filter.resolveLimit("support"));
+        assertEquals(300, filter.resolveLimit("default"));
     }
 }

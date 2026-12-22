@@ -2,7 +2,7 @@
 
 Real-time food delivery & dispatch backend built with **Quarkus 4.0.2.1 (Java 25, Mandrel 25 native)**, **Neon PostgreSQL** (Flyway + Panache), **Render Key Value (Valkey 8.1 / Redis-compatible)**, and **Quarkus LangChain4j (Gemini)**.
 
-> See [ARCHITECTURE.md](../ARCHITECTURE.md) for full system/data/Redis/CI diagrams and planned SolidJS hosting, and [BACKEND_DECISIONS.md](../BACKEND_DECISIONS.md) for every issue fixed, benchmark progression, and unique backend design choice.
+> See [ARCHITECTURE.md](../ARCHITECTURE.md) for full system/data/Redis/CI diagrams and planned SolidJS hosting, [METRICS.md](../METRICS.md) for `200/100` & `300/100` simulator results, and [BACKEND_DECISIONS.md](../BACKEND_DECISIONS.md) for every issue fixed and unique backend design choice.
 
 ## Module Layout
 
@@ -38,7 +38,7 @@ src/main/java/com/tomato/
 | **Riders** | `GET` | `/api/riders/{id}/offers` | `RIDER` (self) / `ADMIN` | Zero-DB Redis fast path; returns `{"offers": [{"offer_id", "order_id", ...}]}` |
 | **Riders** | `POST` | `/api/riders/{id}/offers/{offerId}/accept` | `RIDER` (self) / `ADMIN` | Atomic accept within capacity & 30s TTL |
 | **Riders** | `POST` | `/api/riders/{id}/offers/{offerId}/decline` | `RIDER` (self) / `ADMIN` | Decline & re-enqueue order |
-| **Payments** | `POST` | `/api/payments/webhook` | HMAC `X-Signature` | Single-tx idempotent; gates `PLACED → ACCEPTED` on `payment_status = SUCCEEDED` |
+| **Payments** | `POST` | `/api/payments/webhook` | HMAC `X-Signature` | Single-tx idempotent; auto-accepts `PLACED → ACCEPTED` on `payment.succeeded` (manual `ACCEPTED` stays idempotent `200`) |
 | **Support** | `POST` | `/api/support/ask` | Order participant / `ADMIN` | LangChain4j Gemini `@Tool` lookups + `AiCallGuard` + deterministic fallback |
 | **Ops** | `GET` | `/api/support/delays` | `ADMIN` | Recent classified order delays |
 | **Ops** | `GET` | `/api/ops/surge?lat=&lng=` | `ADMIN` | Live zone demand, available riders, and surge multiplier |
@@ -54,9 +54,10 @@ src/main/java/com/tomato/
 | `REDIS_URL` | `redis://localhost:6379` | Render Key Value **Internal Key Value URL** on Render (`maxmemory-policy: noeviction`) |
 | `REDIS_MAX_POOL_SIZE` | `12` | Safe for Render Key Value Free (`50` max connections, incl. rolling deploys) |
 | `DISPATCH_WORKER_CONCURRENCY` | `4` | Bounded virtual-thread dispatch workers |
+| `DISPATCH_STREAM_MAXLEN` / `DISPATCH_DLQ_MAXLEN` | `10000` / `2000` | Approximate `MAXLEN ~` cap keeping `25 MB` `noeviction` Valkey bounded |
 | `EVAL_MODE_ENABLED` | `false` | Enables `POST /api/eval/actors` |
 | `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC-SHA256 webhook verification secret |
-| `RATE_LIMIT_ENABLED` | `true` | Atomic Lua Redis rate limiter (`RATE_LIMIT_ORDERS=30`, etc.) |
+| `RATE_LIMIT_ENABLED` | `true` | Atomic Lua Redis rate limiter (`orders=30` / `500` in eval `.env`, `location=60`, `default=300`; offer polling/accept/decline exempt) |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | blank / `gemini-3.1-flash-lite` | Google AI Gemini credentials |
 | `GEMINI_TIMEOUT` | `10s` | Per-call timeout before `AiCallGuard` records failure |
 | `AI_ENABLED` / `AI_MAX_CONCURRENT` / `AI_FAILURE_THRESHOLD` / `AI_COOLDOWN_SECONDS` | `true` / `4` / `3` / `60` | `AiCallGuard` circuit breaker (fast-opens immediately on `429`/quota errors) |
@@ -82,10 +83,10 @@ X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
 
 ## Redis / Valkey vs. PostgreSQL Workload Split
 
-- **Valkey / Redis**: `GEO` (`riders:geo`), `HASH` (`rider:meta:{id}`, `rider:active_coords:{id}`), `ZSET` (`riders:heartbeat`, `dispatch:offer_deadlines`, `dispatch:retry`, `surge:demand:{cell}`), `SET` (`dispatch:tried:{orderId}`, `rider:pending_offers:{id}`, `riders:dirty`), `STREAM` (`dispatch:orders`, `dispatch:dlq`), Pub/Sub (`track:order:*`), and 1-RTT Lua scripts (`EVALSHA`).
+- **Valkey / Redis**: `GEO` (`riders:geo`), `HASH` (`rider:meta:{id}`, `rider:active_coords:{id}`), `ZSET` (`riders:heartbeat`, `dispatch:offer_deadlines`, `dispatch:retry`, `surge:demand:{cell}`), `SET` (`dispatch:tried:{orderId}`, `rider:pending_offers:{id}`, `riders:dirty`), `STREAM` (`dispatch:orders` `MAXLEN ~ 10000`, `dispatch:dlq` `MAXLEN ~ 2000`), Pub/Sub (`track:order:*`), and 1-RTT Lua scripts (`EVALSHA`).
 - **PostgreSQL (Neon)**: Durable source of truth with application-assigned **UUIDv7** keys (`statement-batch-size=50`, `reWriteBatchedInserts=true`), partial unique indexes, and `orders`-first row locking.
 
-> **Flyway on Neon**: Apply `V1__init_schema.sql` and `V2__bonus_batching_and_surge.sql` using the **unpooled** Neon URL, then serve runtime traffic against the **pooled** URL.
+> **Flyway on Neon**: Apply `V1__init_schema.sql`, `V2__bonus_batching_and_surge.sql`, and `V3__unique_pending_offer_per_order.sql` using the **unpooled** Neon URL (already applied on `production` and `test`; keep `FLYWAY_MIGRATE_AT_START=false` on Render), then serve runtime traffic against the **pooled** URL.
 
 ## Build, Test, and Run
 

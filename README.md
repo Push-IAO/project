@@ -26,6 +26,7 @@ flowchart LR
 │   └── PULL_REQUEST_TEMPLATE.md
 ├── ARCHITECTURE.md       # Detailed system, backend, Redis/DB, CI/CD & frontend architecture
 ├── BACKEND_DECISIONS.md  # Backend issues/fixes log, benchmarks & unique design decisions
+├── METRICS.md            # Verified live test, native footprint & 200/100 / 300/100 simulator metrics
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
 ├── LICENSE
@@ -36,6 +37,7 @@ flowchart LR
 ## Key Links & Docs
 
 - **System Architecture & Planned Frontend**: [ARCHITECTURE.md](./ARCHITECTURE.md)
+- **Live Benchmarks & Metrics (`200/100`, `300/100`, native)**: [METRICS.md](./METRICS.md)
 - **Backend Issues, Fixes & Unique Decisions**: [BACKEND_DECISIONS.md](./BACKEND_DECISIONS.md)
 - **Backend API, SSE protocol & test guide**: [backend/README.md](./backend/README.md)
 - **Swagger UI**: `GET /docs`
@@ -46,10 +48,10 @@ flowchart LR
 ## Quick Highlights
 
 - **Order API & Idempotency**: `POST /api/orders` (`Idempotency-Key`), `GET /api/orders/{id}`, `POST /api/orders/{id}/status` (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancellation rules).
-- **Async Dispatch Worker**: Driven by Redis Streams (`dispatch:orders`, never inside the HTTP request) on a bounded virtual-thread pool with 30s offer TTL, retry ZSET, DLQ, and expanding radii.
+- **Async Dispatch Worker**: Driven by bounded Redis Streams (`dispatch:orders`, `MAXLEN ~ 10000`, never inside the HTTP request) on a bounded virtual-thread pool with `V3` single live pending offer/order, pending-offer capacity reservation, `30s` offer TTL, `1s` deadline sweeper, retry ZSET, DLQ (`MAXLEN ~ 2000`), and expanding radii.
 - **High-Frequency Rider Locations**: `POST /api/riders/{id}/location` (1-RTT Lua `PING_LOCATION` into Redis GEO/HASH/ZSET; 60s silence → offline; batched Postgres `unnest()` flush).
 - **Realtime Tracking (SSE)**: `GET /api/orders/{id}/track` (`Authorization: Bearer <jwt>` or `?token=<jwt>`).
-- **Signed Payment Webhooks**: `POST /api/payments/webhook` with `X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` (default eval secret: `whsec_aiopen_r2_test`).
+- **Signed Payment Webhooks**: `POST /api/payments/webhook` with `X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` (default eval secret: `whsec_aiopen_r2_test`); auto-accepts `PLACED → ACCEPTED` while keeping manual `ACCEPTED` idempotent (`200 OK`).
 - **AI Support & Ops Delay Classification**: `POST /api/support/ask` (LangChain4j Gemini `@Tool` lookups protected by `AiCallGuard` circuit breaker + concurrency cap + `10s` timeout + deterministic fallback) and `GET /api/support/delays` (`ADMIN`).
 - **Eval Hook**: `POST /api/eval/actors` (enabled via `EVAL_MODE_ENABLED=true`).
 - **Bonus Features**: Route batching (`batch_group_id`), surge-aware assignment (`GET /api/ops/surge`), and atomic Lua Redis rate limiting (`429 RATE_LIMITED`).

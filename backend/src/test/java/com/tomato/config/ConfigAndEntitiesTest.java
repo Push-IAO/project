@@ -36,6 +36,16 @@ class ConfigAndEntitiesTest {
     }
 
     @Test
+    void reserveRiderOfferLuaChecksPendingCapacityAtomically() {
+        String script = RedisScripts.RESERVE_RIDER_OFFER;
+        assertTrue(script.contains("KEYS[6]"), "RESERVE_RIDER_OFFER must read rider:pending_offers as KEYS[6]");
+        assertTrue(script.contains("ARGV[8]"), "RESERVE_RIDER_OFFER must accept offerId as ARGV[8]");
+        assertTrue(script.contains("SCARD"), "RESERVE_RIDER_OFFER must count pending offers via SCARD");
+        assertTrue(script.contains("(active + pending) >= cap"), "RESERVE_RIDER_OFFER must enforce active + pending < cap");
+        assertTrue(script.contains("redis.call('SADD', KEYS[6], ARGV[8])"), "RESERVE_RIDER_OFFER must reserve offerId atomically");
+    }
+
+    @Test
     void jwtSecurityConfigValidatesSecretLengthAndBuildsContextInfo() {
         JwtSecurityConfig valid = new JwtSecurityConfig();
         valid.config = tomatoConfig("0123456789abcdef0123456789abcdef", "https://tomato.test");

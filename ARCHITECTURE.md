@@ -2,7 +2,7 @@
 
 > Real-time food delivery dispatch platform designed for **50,000 orders/day in one city**, zero double-booking under concurrent dispatch, sub-second rider location ingestion, live SSE tracking with dynamic ETA, signed payment webhooks, tool-grounded AI support, and zero-cost free-tier hosting.
 
-For the chronological log of backend bugs fixed, benchmark progression, and unique engineering trade-offs, see [BACKEND_DECISIONS.md](./BACKEND_DECISIONS.md).
+For the chronological log of backend bugs fixed and unique engineering trade-offs, see [BACKEND_DECISIONS.md](./BACKEND_DECISIONS.md). For verified live test and `200/100` / `300/100` benchmark results, see [METRICS.md](./METRICS.md).
 
 ---
 
@@ -237,7 +237,7 @@ sequenceDiagram
 
 ## 5. Data Model & Redis Workload
 
-### 5.1 PostgreSQL Schema (`V1` + `V2` Flyway Migrations)
+### 5.1 PostgreSQL Schema (`V1` + `V2` + `V3` Flyway Migrations)
 
 All primary keys are application-assigned **monotonic RFC 9562 `UUIDv7`**, enabling Hibernate JDBC insert batching (`statement-batch-size: 50`, `reWriteBatchedInserts=true`) and preventing random B-tree index page splits.
 

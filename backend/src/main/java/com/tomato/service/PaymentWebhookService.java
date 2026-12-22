@@ -77,7 +77,7 @@ public class PaymentWebhookService {
         return outcome.ack();
     }
 
-    private record Outcome(PaymentWebhookAck ack, OrderTrackingEvent trackingEvent) {
+    record Outcome(PaymentWebhookAck ack, OrderTrackingEvent trackingEvent) {
     }
 
     // dontRollbackOn=ApiException commits the single payment_events audit insert while zero order mutations happen on error paths.
