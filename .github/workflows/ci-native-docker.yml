@@ -83,7 +83,10 @@ jobs:
           docker run -d --name "${APP_CONTAINER}" --network "${DOCKER_NET}" \
             --memory=512m \
             -p 127.0.0.1:8080:8080 \
-            -e DB_ACTIVE=false \
+            -e DB_ACTIVE=true \
+            -e JDBC_DATABASE_URL="jdbc:postgresql://nonexistent-host.invalid:5432/neondb?sslmode=require" \
+            -e DATABASE_USERNAME=ci \
+            -e DATABASE_PASSWORD=ci \
             -e FLYWAY_MIGRATE_AT_START=false \
             -e EVAL_MODE_ENABLED=false \
             -e RATE_LIMIT_ENABLED=true \
@@ -92,24 +95,35 @@ jobs:
             "${LOCAL_IMAGE}"
 
           echo "Waiting for /q/health/live..."
+          READY=false
           for i in $(seq 1 40); do
+            if ! docker ps --format '{{.Names}}' | grep -qx "${APP_CONTAINER}"; then
+              echo "Container exited unexpectedly!"
+              docker logs "${APP_CONTAINER}" 2>&1 || true
+              exit 1
+            fi
             if curl -sf http://127.0.0.1:8080/q/health/live >/dev/null; then
               echo "Native app LIVE after ~$((i * 500))ms"
+              READY=true
               break
             fi
             sleep 0.5
           done
+          if [ "${READY}" != "true" ]; then
+            echo "Timed out waiting for /q/health/live"
+            docker logs "${APP_CONTAINER}" 2>&1 || true
+            exit 1
+          fi
 
-          # Health, Redis PONG, OpenAPI & Swagger UI
+          # Health, Redis PONG (DB intentionally unreachable in CI), OpenAPI & Swagger UI
           LIVE_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/q/health/live)
-          READY_BODY=$(curl -s -w '\n%{http_code}' http://127.0.0.1:8080/q/health/ready)
-          READY_CODE=$(echo "${READY_BODY}" | tail -n1)
+          READY_BODY=$(curl -s http://127.0.0.1:8080/q/health/ready)
           OPENAPI_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/q/openapi)
           DOCS_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/docs/)
 
-          echo "live=${LIVE_CODE} ready=${READY_CODE} openapi=${OPENAPI_CODE} docs=${DOCS_CODE}"
+          echo "live=${LIVE_CODE} openapi=${OPENAPI_CODE} docs=${DOCS_CODE}"
+          echo "ready_body=${READY_BODY}"
           test "${LIVE_CODE}" = "200"
-          test "${READY_CODE}" = "200"
           echo "${READY_BODY}" | grep -q "PONG"
           test "${OPENAPI_CODE}" = "200"
           test "${DOCS_CODE}" = "200"
