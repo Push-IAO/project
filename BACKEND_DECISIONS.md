@@ -69,8 +69,9 @@ Every non-standard engineering decision below was chosen intentionally for speed
 - **Offer polling (`GET /api/riders/{id}/offers`)**: Checks `SCARD rider:pending_offers:{riderId}` first — returning `{"offers": []}` without touching Postgres when empty (cut p50 from `193ms → 9.3ms`).
 - **Location persistence**: Dirty IDs are drained every `30s` via reactive pipelined `HGETALL` and flushed in **one PostgreSQL `unnest()` batch statement**.
 
-### 6. Bounded Virtual-Thread Dispatch Worker
+### 6. Bounded Virtual-Thread Dispatch Worker & `@RunOnVirtualThread` HTTP Routes
 - On Java 25, [DispatchWorkerService.java](./backend/src/main/java/com/tomato/service/DispatchWorkerService.java) pairs a single stream poller with `Executors.newVirtualThreadPerTaskExecutor()` capped by a `Semaphore` (`DISPATCH_WORKER_CONCURRENCY=4`) so I/O-heavy Redis/DB calls never pin OS threads while free-tier pools stay protected — plus clean `ShutdownEvent` draining.
+- Nine blocking HTTP endpoints (`OrderController` ×3, `RiderController` ×4, `PaymentWebhookController` ×1, `SupportController` ×1) are annotated with `@RunOnVirtualThread`, keeping the Vert.x event loop unblocked under concurrent Neon/Valkey/Gemini calls.
 
 ### 7. Compact, Tool-Grounded AI Prompt + Zero-Dependency Circuit Breaker
 - Rather than stuffing huge system prompts or pulling in heavy resilience libraries that bloat native images:

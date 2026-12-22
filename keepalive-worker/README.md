@@ -8,7 +8,7 @@ Runs a **10-minute cron trigger** (`*/10 * * * *`) to prevent Render Free web se
 - Optional `READY_URL` can be set temporarily before an automated evaluation/demo window if you also want `/q/health/ready` (Redis + DB) pre-warmed.
 
 ## Deploy
-1. Update `HEALTH_URL` in [wrangler.toml](./wrangler.toml) to your deployed Render backend URL (e.g. `https://<service>.onrender.com/q/health/live`).
+1. `HEALTH_URL` in [wrangler.toml](./wrangler.toml) is already configured to `https://tomato-backend-latest.onrender.com/q/health/live`.
 2. Install and deploy:
    ```bash
    cd keepalive-worker

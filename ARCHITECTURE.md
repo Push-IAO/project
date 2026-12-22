@@ -59,7 +59,7 @@ flowchart LR
 ### Static Hosting & Browser Integration Design
 
 - **Subpath routing**: Configure Vite `base: '/<repo>/'` (matching the GitHub Pages project URL). Use hash routing (`#/orders/:id`) or copy `index.html` → `404.html` during build so deep links survive refreshes.
-- **Zero secrets in bundle**: Only public build-time config (`VITE_API_BASE_URL=https://<render-service>.onrender.com`) enters `frontend/dist/`. No Gemini keys, webhook secrets, or JWT signing secrets ever live in the frontend.
+- **Zero secrets in bundle**: Only public build-time config (`VITE_API_BASE_URL=https://tomato-backend-latest.onrender.com`) enters `frontend/dist/`. No Gemini keys, webhook secrets, or JWT signing secrets ever live in the frontend.
 - **CORS**: Set `CORS_ORIGINS=https://<user>.github.io` on the Render Web Service (comma-separated with `http://localhost:5173` for local dev).
 - **Authentication & SSE**:
   - Standard REST calls attach `Authorization: Bearer <jwt>`.
@@ -117,7 +117,7 @@ flowchart TB
 
 | Package | Files | Responsibility |
 | --- | ---: | --- |
-| `controllers/` | 7 | `AuthController`, `OrderController`, `RiderController`, `PaymentWebhookController`, `SupportController`, `OpsController`, `EvalController` — thin HTTP layer with Bean Validation & OpenAPI annotations |
+| `controllers/` | 7 | `AuthController`, `OrderController`, `RiderController`, `PaymentWebhookController`, `SupportController`, `OpsController`, `EvalController` — thin HTTP layer with Bean Validation, OpenAPI 3.1, and `@RunOnVirtualThread` on blocking I/O routes (`9` endpoints across `Order`, `Rider`, `PaymentWebhook`, and `Support` controllers) |
 | `dtos/` | 8 | Request/response Java records (`ApiErrorResponse`, `OrderDtos`, `RiderDtos`, `PaymentDtos`, `SupportDtos`, `AuthDtos`, `OpsDtos`, `EvalDtos`) |
 | `entities/` | 15 | JPA entities using application-assigned RFC 9562 `UUIDv7` keys plus domain enums (`OrderStatus`, `PaymentStatus`, `OfferStatus`, `DelayReason`, `Role`) |
 | `repositories/` | 9 | Embedded JPQL/native queries returning narrow projection views so hot paths avoid full-entity hydration and repeated round trips |

@@ -36,6 +36,10 @@ flowchart LR
 
 ## Key Links & Docs
 
+- **Live API Base URL**: https://tomato-backend-latest.onrender.com
+- **Live Swagger UI**: https://tomato-backend-latest.onrender.com/docs/
+- **Live OpenAPI 3.1 Spec**: https://tomato-backend-latest.onrender.com/q/openapi
+- **Live Health Probes**: `/q/health/live` (liveness) · `/q/health/ready` (Neon DB + Valkey `PONG`)
 - **System Architecture & Planned Frontend**: [ARCHITECTURE.md](./ARCHITECTURE.md)
 - **Live Benchmarks & Metrics (`200/100`, `300/100`, native)**: [METRICS.md](./METRICS.md)
 - **Backend Issues, Fixes & Unique Decisions**: [BACKEND_DECISIONS.md](./BACKEND_DECISIONS.md)
