@@ -16,7 +16,7 @@ Runs a **10-minute cron trigger** (`*/10 * * * *`) to prevent Render Free web se
    npx wrangler login
    npx wrangler deploy
    ```
-3. Visit the deployed `*.workers.dev` URL to confirm `{ "ok": true, "cron": "*/10 * * * *", "mode": "live-only" }`.
+3. Visit the deployed URL (`https://tomato-keepalive-worker.pushpakmjaiswal.workers.dev`) to confirm `{ "ok": true, "cron": "*/10 * * * *", "mode": "live-only" }`.
 
 ## Local Check
 ```bash
