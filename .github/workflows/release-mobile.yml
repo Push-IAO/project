@@ -275,34 +275,48 @@ jobs:
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
           echo "Building workspace=$WORKSPACE scheme=$SCHEME"
 
-          xcodebuild \
+          # 1. Xcode Simulator build (explicit generic destination avoids exit 65 on macos-15-intel)
+          if ! xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
             -derivedDataPath "$RUNNER_TEMP/ios-sim" \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/xcode-sim.log"; then
+            echo "### iOS Simulator build errors" >> "$GITHUB_STEP_SUMMARY"
+            grep -E "error:|BUILD FAILED" "$RUNNER_TEMP/xcode-sim.log" | tail -n 30 >> "$GITHUB_STEP_SUMMARY" || true
+            exit 1
+          fi
 
           SIM_APP=$(find "$RUNNER_TEMP/ios-sim/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -n 1)
           (cd "$(dirname "$SIM_APP")" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-simulator.app.zip" "$(basename "$SIM_APP")")
 
-          xcodebuild \
+          # 2. Unsigned device .ipa (AltStore / Sideloadly / re-signing)
+          if ! xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -derivedDataPath "$RUNNER_TEMP/ios-device" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build
-
-          DEV_APP=$(find "$RUNNER_TEMP/ios-device/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
-          rm -rf "$RUNNER_TEMP/ipa-stage"
-          mkdir -p "$RUNNER_TEMP/ipa-stage/Payload"
-          cp -R "$DEV_APP" "$RUNNER_TEMP/ipa-stage/Payload/"
-          (cd "$RUNNER_TEMP/ipa-stage" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-unsigned.ipa" Payload)
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/xcode-dev.log"; then
+            echo "### iOS Device IPA build errors" >> "$GITHUB_STEP_SUMMARY"
+            grep -E "error:|BUILD FAILED" "$RUNNER_TEMP/xcode-dev.log" | tail -n 30 >> "$GITHUB_STEP_SUMMARY" || true
+            echo "Proceeding with Simulator .app artifact only."
+          else
+            DEV_APP=$(find "$RUNNER_TEMP/ios-device/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
+            rm -rf "$RUNNER_TEMP/ipa-stage"
+            mkdir -p "$RUNNER_TEMP/ipa-stage/Payload"
+            cp -R "$DEV_APP" "$RUNNER_TEMP/ipa-stage/Payload/"
+            (cd "$RUNNER_TEMP/ipa-stage" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-unsigned.ipa" Payload)
+          fi
           ls -lh release-ios/
 
       - name: Publish iOS packages to GitHub Release
@@ -313,15 +327,17 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          FILES=()
+          [ -f release-ios/TomatoDispatch-ios-simulator.app.zip ] && FILES+=(release-ios/TomatoDispatch-ios-simulator.app.zip)
+          [ -f release-ios/TomatoDispatch-ios-unsigned.ipa ] && FILES+=(release-ios/TomatoDispatch-ios-unsigned.ipa)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No iOS artifacts produced."
+            exit 1
+          fi
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" \
-              release-ios/TomatoDispatch-ios-simulator.app.zip \
-              release-ios/TomatoDispatch-ios-unsigned.ipa \
-              --clobber --repo "${REPO}"
+            gh release upload "${TAG}" "${FILES[@]}" --clobber --repo "${REPO}"
           else
-            gh release create "${TAG}" \
-              release-ios/TomatoDispatch-ios-simulator.app.zip \
-              release-ios/TomatoDispatch-ios-unsigned.ipa \
+            gh release create "${TAG}" "${FILES[@]}" \
               --title "Tomato Dispatch Mobile ${TAG}" \
               --notes "iOS packages for Tomato Dispatch Mobile (${TAG}), built from commit \`${SHA}\`. Android APK uploads automatically from the parallel Ubuntu job." \
               --target "${SHA}" \
