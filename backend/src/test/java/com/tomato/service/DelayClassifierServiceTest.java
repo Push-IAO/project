@@ -142,6 +142,7 @@ class DelayClassifierServiceTest {
             @Override public BatchingConfig batching() { return null; }
             @Override public SurgeConfig surge() { return null; }
             @Override public RateLimitConfig rateLimit() { return null; }
+            @Override public AiConfig ai() { return null; }
             @Override
             public DispatchConfig dispatch() {
                 return new DispatchConfig() {

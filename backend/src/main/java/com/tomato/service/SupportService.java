@@ -17,6 +17,7 @@ import com.tomato.repositories.OrderRepository.OrderSupportProjection;
 import com.tomato.service.DelayClassifierService.Classification;
 import com.tomato.utils.EtaCalculator;
 import com.tomato.utils.EtaCalculator.EtaEstimate;
+import com.tomato.utils.OrderAccessPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -50,6 +51,9 @@ public class SupportService {
     OrderSupportAiService aiService;
 
     @Inject
+    AiCallGuard aiGuard;
+
+    @Inject
     OrderSupportTools supportTools;
 
     @Inject
@@ -78,22 +82,29 @@ public class SupportService {
         }
 
         EtaEstimate eta = computeEta(order, riderMeta, now);
-        boolean aiFallback = false;
-        String answer;
-        List<String> toolsUsed;
+        boolean aiFallback = true;
+        String answer = null;
+        List<String> toolsUsed = List.of();
 
-        try {
-            answer = aiService.ask(orderId.toString(), req.question());
-            toolsUsed = supportTools.getToolsUsed();
-            if (toolsUsed.isEmpty() || answer == null || answer.isBlank()) {
-                // Guarantee tool-grounded facts if the model skipped tool invocation.
-                aiFallback = true;
-                answer = buildDeterministicAnswer(order, riderMeta, eta, classification);
-                toolsUsed = List.of("getOrderStatus", "getLiveLocationAndEta", "getOrderTimelineAndDelay");
+        try (AiCallGuard.Permit permit = aiGuard.tryAcquire()) {
+            if (permit.allowed()) {
+                try {
+                    answer = aiService.ask(orderId.toString(), req.question());
+                    toolsUsed = supportTools.getToolsUsed();
+                    if (answer != null && !answer.isBlank() && !toolsUsed.isEmpty()) {
+                        aiFallback = false;
+                        aiGuard.recordSuccess();
+                    }
+                } catch (RuntimeException e) {
+                    aiGuard.recordFailure(e);
+                    LOG.warnf("AI support call failed for order %s, using deterministic fallback: %s", orderId, e.getMessage());
+                }
+            } else {
+                LOG.infof("AI support skipped for order %s (%s), using deterministic fallback", orderId, permit.decision());
             }
-        } catch (RuntimeException e) {
-            LOG.warnf("AI support call failed for order %s, using tool-grounded fallback: %s", orderId, e.getMessage());
-            aiFallback = true;
+        }
+
+        if (aiFallback) {
             answer = buildDeterministicAnswer(order, riderMeta, eta, classification);
             toolsUsed = List.of("getOrderStatus", "getLiveLocationAndEta", "getOrderTimelineAndDelay");
         }
@@ -152,27 +163,13 @@ public class SupportService {
             return null;
         }
         LiveRiderMeta m = riderMeta.get();
-        if (order.status() == OrderStatus.READY) {
-            return EtaCalculator.estimatePickupAndDropoff(m.lat(), m.lng(), order.pickupLat(), order.pickupLng(),
-                    order.dropoffLat(), order.dropoffLng(), config.dispatch().avgSpeedKmh(), config.dispatch().roadFactor(), now);
-        }
-        if (order.status() == OrderStatus.PICKED_UP) {
-            return EtaCalculator.estimateSingleLeg(m.lat(), m.lng(), order.dropoffLat(), order.dropoffLng(),
-                    config.dispatch().avgSpeedKmh(), config.dispatch().roadFactor(), now);
-        }
-        return null;
+        return EtaCalculator.forOrder(order.status(), m.lat(), m.lng(), order.pickupLat(), order.pickupLng(),
+                order.dropoffLat(), order.dropoffLng(), config.dispatch().avgSpeedKmh(), config.dispatch().roadFactor(), now);
     }
 
     private void assertCanAccess(OrderSupportProjection order) {
-        Role role = currentActor.role();
-        UUID actorId = currentActor.actorId();
-        boolean allowed = switch (role) {
-            case ADMIN -> true;
-            case CUSTOMER -> order.customerId().equals(actorId);
-            case RESTAURANT -> order.restaurantId().equals(actorId);
-            case RIDER -> actorId.equals(order.riderId());
-        };
-        if (!allowed) {
+        if (!OrderAccessPolicy.canView(currentActor.role(), currentActor.actorId(),
+                order.customerId(), order.restaurantId(), order.riderId())) {
             throw ApiException.forbidden("FORBIDDEN", "You do not have access to this order");
         }
     }

@@ -101,7 +101,7 @@ quarkus:
         chat-model:
           model-id: ${GEMINI_MODEL:gemini-3.1-flash-lite}
           temperature: 0.0
-        timeout: 15s
+        timeout: ${GEMINI_TIMEOUT:10s}
 
 # SmallRye JWT verification (HS256 symmetric secret produced by JwtSecurityConfig)
 mp:
@@ -160,6 +160,11 @@ tomato:
     location-limit: ${RATE_LIMIT_LOCATION:30}
     support-limit: ${RATE_LIMIT_SUPPORT:10}
     default-limit: ${RATE_LIMIT_DEFAULT:120}
+  ai:
+    enabled: ${AI_ENABLED:true}
+    max-concurrent: ${AI_MAX_CONCURRENT:4}
+    failure-threshold: ${AI_FAILURE_THRESHOLD:3}
+    cooldown-seconds: ${AI_COOLDOWN_SECONDS:60}
 
 "%test":
   quarkus:

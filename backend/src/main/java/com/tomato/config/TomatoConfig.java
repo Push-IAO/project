@@ -22,6 +22,8 @@ public interface TomatoConfig {
 
     RateLimitConfig rateLimit();
 
+    AiConfig ai();
+
     interface JwtConfig {
         String secret();
         String issuer();
@@ -113,5 +115,16 @@ public interface TomatoConfig {
         int supportLimit();
         @WithDefault("120")
         int defaultLimit();
+    }
+
+    interface AiConfig {
+        @WithDefault("true")
+        boolean enabled();
+        @WithDefault("4")
+        int maxConcurrent();
+        @WithDefault("3")
+        int failureThreshold();
+        @WithDefault("60")
+        long cooldownSeconds();
     }
 }

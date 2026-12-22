@@ -65,6 +65,9 @@ public final class SupportDtos {
             Instant cancelled_at,
             String cancel_reason
     ) {
+        public static OrderStatusToolResult error(UUID orderId, String message) {
+            return new OrderStatusToolResult(false, message, orderId, null, null, null, false, null, null, null, null, null, null, null, null, null);
+        }
     }
 
     @RegisterForReflection
@@ -81,6 +84,9 @@ public final class SupportDtos {
             Long eta_seconds,
             Instant eta_at
     ) {
+        public static LiveLocationToolResult error(UUID orderId, String message) {
+            return new LiveLocationToolResult(false, message, orderId, false, false, null, null, null, null, null, null);
+        }
     }
 
     @RegisterForReflection
@@ -99,5 +105,8 @@ public final class SupportDtos {
             String delay_explanation,
             double minutes_delayed
     ) {
+        public static OrderTimelineToolResult error(UUID orderId, String message) {
+            return new OrderTimelineToolResult(false, message, orderId, null, null, null, null, 0, 0, 0, null, null, 0.0);
+        }
     }
 }

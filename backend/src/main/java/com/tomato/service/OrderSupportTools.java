@@ -5,8 +5,6 @@ import com.tomato.dtos.RiderDtos.LiveRiderMeta;
 import com.tomato.dtos.SupportDtos.LiveLocationToolResult;
 import com.tomato.dtos.SupportDtos.OrderStatusToolResult;
 import com.tomato.dtos.SupportDtos.OrderTimelineToolResult;
-import com.tomato.entities.OrderStatus;
-import com.tomato.entities.Role;
 import com.tomato.filter.CurrentActor;
 import com.tomato.repositories.DispatchOfferRepository;
 import com.tomato.repositories.DispatchOfferRepository.OfferStats;
@@ -15,6 +13,7 @@ import com.tomato.repositories.OrderRepository.OrderSupportProjection;
 import com.tomato.service.DelayClassifierService.Classification;
 import com.tomato.utils.EtaCalculator;
 import com.tomato.utils.EtaCalculator.EtaEstimate;
+import com.tomato.utils.OrderAccessPolicy;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.context.RequestScoped;
 import jakarta.inject.Inject;
@@ -74,15 +73,15 @@ public class OrderSupportTools {
         toolsUsed.add("getOrderStatus");
         UUID id = parseUuid(orderId);
         if (id == null) {
-            return new OrderStatusToolResult(false, "Invalid order_id UUID", null, null, null, null, false, null, null, null, null, null, null, null, null, null);
+            return OrderStatusToolResult.error(null, "Invalid order_id UUID");
         }
         Optional<OrderSupportProjection> opt = loadProjection(id);
         if (opt.isEmpty()) {
-            return new OrderStatusToolResult(false, "Order not found", id, null, null, null, false, null, null, null, null, null, null, null, null, null);
+            return OrderStatusToolResult.error(id, "Order not found");
         }
         OrderSupportProjection o = opt.get();
         if (!canAccess(o)) {
-            return new OrderStatusToolResult(false, "Access denied", id, null, null, null, false, null, null, null, null, null, null, null, null, null);
+            return OrderStatusToolResult.error(id, "Access denied");
         }
         return new OrderStatusToolResult(
                 true, null, o.orderId(), o.status(), o.paymentStatus(), o.restaurantName(),
@@ -97,15 +96,15 @@ public class OrderSupportTools {
         toolsUsed.add("getLiveLocationAndEta");
         UUID id = parseUuid(orderId);
         if (id == null) {
-            return new LiveLocationToolResult(false, "Invalid order_id UUID", null, false, false, null, null, null, null, null, null);
+            return LiveLocationToolResult.error(null, "Invalid order_id UUID");
         }
         Optional<OrderSupportProjection> opt = loadProjection(id);
         if (opt.isEmpty()) {
-            return new LiveLocationToolResult(false, "Order not found", id, false, false, null, null, null, null, null, null);
+            return LiveLocationToolResult.error(id, "Order not found");
         }
         OrderSupportProjection o = opt.get();
         if (!canAccess(o)) {
-            return new LiveLocationToolResult(false, "Access denied", id, false, false, null, null, null, null, null, null);
+            return LiveLocationToolResult.error(id, "Access denied");
         }
         if (o.riderId() == null) {
             return new LiveLocationToolResult(true, null, id, false, false, null, null, null, null, null, null);
@@ -117,14 +116,8 @@ public class OrderSupportTools {
         }
         LiveRiderMeta m = metaOpt.get();
         long silentSec = Math.max(0L, (now.toEpochMilli() - m.lastSeenMs()) / 1000L);
-        EtaEstimate eta = null;
-        if (o.status() == OrderStatus.READY) {
-            eta = EtaCalculator.estimatePickupAndDropoff(m.lat(), m.lng(), o.pickupLat(), o.pickupLng(),
-                    o.dropoffLat(), o.dropoffLng(), config.dispatch().avgSpeedKmh(), config.dispatch().roadFactor(), now);
-        } else if (o.status() == OrderStatus.PICKED_UP) {
-            eta = EtaCalculator.estimateSingleLeg(m.lat(), m.lng(), o.dropoffLat(), o.dropoffLng(),
-                    config.dispatch().avgSpeedKmh(), config.dispatch().roadFactor(), now);
-        }
+        EtaEstimate eta = EtaCalculator.forOrder(o.status(), m.lat(), m.lng(), o.pickupLat(), o.pickupLng(),
+                o.dropoffLat(), o.dropoffLng(), config.dispatch().avgSpeedKmh(), config.dispatch().roadFactor(), now);
         return new LiveLocationToolResult(
                 true, null, id, true, m.online(), m.lat(), m.lng(), silentSec,
                 eta != null ? eta.distanceKm() : null,
@@ -138,18 +131,18 @@ public class OrderSupportTools {
         toolsUsed.add("getOrderTimelineAndDelay");
         UUID id = parseUuid(orderId);
         if (id == null) {
-            return new OrderTimelineToolResult(false, "Invalid order_id UUID", null, null, null, null, null, 0, 0, 0, null, null, 0.0);
+            return OrderTimelineToolResult.error(null, "Invalid order_id UUID");
         }
         Optional<OrderSupportProjection> opt = loadProjection(id);
         if (opt.isEmpty()) {
-            return new OrderTimelineToolResult(false, "Order not found", id, null, null, null, null, 0, 0, 0, null, null, 0.0);
+            return OrderTimelineToolResult.error(id, "Order not found");
         }
         OrderSupportProjection o = opt.get();
         if (!canAccess(o)) {
-            return new OrderTimelineToolResult(false, "Access denied", id, null, null, null, null, 0, 0, 0, null, null, 0.0);
+            return OrderTimelineToolResult.error(id, "Access denied");
         }
         Instant now = Instant.now();
-        OfferStats stats = offerStatsCache.computeIfAbsent(id, orderRepositoryId -> offerRepository.findStatsByOrderId(orderRepositoryId));
+        OfferStats stats = offerStatsCache.computeIfAbsent(id, offerRepository::findStatsByOrderId);
         Optional<LiveRiderMeta> meta = o.riderId() != null ? loadRiderMeta(o.riderId()) : Optional.empty();
         Classification c = delayClassifier.classify(o, stats, meta, now);
         return new OrderTimelineToolResult(
@@ -169,14 +162,8 @@ public class OrderSupportTools {
     }
 
     private boolean canAccess(OrderSupportProjection o) {
-        Role role = currentActor.role();
-        UUID actorId = currentActor.actorId();
-        return switch (role) {
-            case ADMIN -> true;
-            case CUSTOMER -> o.customerId().equals(actorId);
-            case RESTAURANT -> o.restaurantId().equals(actorId);
-            case RIDER -> actorId.equals(o.riderId());
-        };
+        return OrderAccessPolicy.canView(currentActor.role(), currentActor.actorId(),
+                o.customerId(), o.restaurantId(), o.riderId());
     }
 
     private static UUID parseUuid(String raw) {

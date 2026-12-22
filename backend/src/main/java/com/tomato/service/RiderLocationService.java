@@ -276,9 +276,10 @@ public class RiderLocationService {
             double lat, double lng, double pickupLat, double pickupLng, double dropoffLat, double dropoffLng,
             double speed, double factor, Instant now
     ) {
-        EtaEstimate eta = status == OrderStatus.READY
-                ? EtaCalculator.estimatePickupAndDropoff(lat, lng, pickupLat, pickupLng, dropoffLat, dropoffLng, speed, factor, now)
-                : EtaCalculator.estimateSingleLeg(lat, lng, dropoffLat, dropoffLng, speed, factor, now);
+        EtaEstimate eta = EtaCalculator.forOrder(status, lat, lng, pickupLat, pickupLng, dropoffLat, dropoffLng, speed, factor, now);
+        if (eta == null) {
+            eta = EtaCalculator.estimateSingleLeg(lat, lng, dropoffLat, dropoffLng, speed, factor, now);
+        }
 
         trackingHub.publish(new OrderTrackingEvent(
                 "location", orderId, status, paymentStatus, riderId,

@@ -1,5 +1,7 @@
 package com.tomato.utils;
 
+import com.tomato.entities.OrderStatus;
+
 import java.time.Instant;
 
 /**
@@ -52,6 +54,26 @@ public final class EtaCalculator {
         double roadKm = totalStraightKm * roadFactor;
         long seconds = toSeconds(roadKm, avgSpeedKmh);
         return new EtaEstimate(round2(roadKm), seconds, now.plusSeconds(seconds));
+    }
+
+    public static EtaEstimate forOrder(
+            OrderStatus status,
+            double riderLat, double riderLng,
+            double pickupLat, double pickupLng,
+            double dropoffLat, double dropoffLng,
+            double avgSpeedKmh, double roadFactor,
+            Instant now
+    ) {
+        if (status == OrderStatus.READY) {
+            return estimatePickupAndDropoff(
+                    riderLat, riderLng, pickupLat, pickupLng, dropoffLat, dropoffLng,
+                    avgSpeedKmh, roadFactor, now
+            );
+        }
+        if (status == OrderStatus.PICKED_UP) {
+            return estimateSingleLeg(riderLat, riderLng, dropoffLat, dropoffLng, avgSpeedKmh, roadFactor, now);
+        }
+        return null;
     }
 
     private static long toSeconds(double roadKm, double avgSpeedKmh) {

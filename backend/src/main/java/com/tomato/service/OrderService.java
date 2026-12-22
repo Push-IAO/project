@@ -28,6 +28,7 @@ import com.tomato.repositories.RiderRepository;
 import com.tomato.utils.EtaCalculator;
 import com.tomato.utils.EtaCalculator.EtaEstimate;
 import com.tomato.utils.JsonCodec;
+import com.tomato.utils.OrderAccessPolicy;
 import com.tomato.utils.OrderStateMachine;
 import com.tomato.utils.PayloadHasher;
 import com.tomato.utils.UuidV7;
@@ -441,31 +442,13 @@ public class OrderService {
     }
 
     private void assertCanViewOrder(OrderEntity order, UUID actorId, Role role) {
-        if (role == Role.ADMIN) {
-            return;
-        }
-        boolean allowed = switch (role) {
-            case CUSTOMER -> order.customerId.equals(actorId);
-            case RESTAURANT -> order.restaurantId.equals(actorId);
-            case RIDER -> actorId.equals(order.riderId);
-            default -> false;
-        };
-        if (!allowed) {
+        if (!OrderAccessPolicy.canView(role, actorId, order.customerId, order.restaurantId, order.riderId)) {
             throw ApiException.forbidden("FORBIDDEN", "You do not have access to this order");
         }
     }
 
     private void assertTransitionOwnership(OrderEntity order, OrderStatus to, UUID actorId, Role role) {
-        if (role == Role.ADMIN) {
-            return;
-        }
-        boolean ok = switch (role) {
-            case CUSTOMER -> order.customerId.equals(actorId) && to == OrderStatus.CANCELLED;
-            case RESTAURANT -> order.restaurantId.equals(actorId);
-            case RIDER -> actorId.equals(order.riderId);
-            default -> false;
-        };
-        if (!ok) {
+        if (!OrderAccessPolicy.canTransition(role, actorId, order.customerId, order.restaurantId, order.riderId, to)) {
             throw ApiException.forbidden("FORBIDDEN", "Actor does not own this order for transition to " + to);
         }
     }
@@ -475,24 +458,12 @@ public class OrderService {
             return null;
         }
         LiveRiderMeta m = riderMeta.get();
-        double speed = config.dispatch().avgSpeedKmh();
-        double factor = config.dispatch().roadFactor();
-        if (order.status == OrderStatus.READY) {
-            return EtaCalculator.estimatePickupAndDropoff(
-                    m.lat(), m.lng(),
-                    order.pickupLat, order.pickupLng,
-                    order.dropoffLat, order.dropoffLng,
-                    speed, factor, now
-            );
-        }
-        if (order.status == OrderStatus.PICKED_UP) {
-            return EtaCalculator.estimateSingleLeg(
-                    m.lat(), m.lng(),
-                    order.dropoffLat, order.dropoffLng,
-                    speed, factor, now
-            );
-        }
-        return null;
+        return EtaCalculator.forOrder(
+                order.status, m.lat(), m.lng(),
+                order.pickupLat, order.pickupLng,
+                order.dropoffLat, order.dropoffLng,
+                config.dispatch().avgSpeedKmh(), config.dispatch().roadFactor(), now
+        );
     }
 
     private OrderResponse toResponse(OrderEntity order, Optional<LiveRiderMeta> riderMeta, EtaEstimate eta) {
