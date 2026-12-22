@@ -24,49 +24,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  compute-version:
-    name: Compute Semantic Version
+  build-android:
+    name: Build & Release Android APK (ubuntu-latest)
     runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.ver.outputs.tag }}
-      version: ${{ steps.ver.outputs.version }}
-      version_code: ${{ steps.ver.outputs.version_code }}
+    timeout-minutes: 35
     steps:
-      - id: ver
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Compute version
+        id: ver
         run: |
           RUN_NUM=${{ github.run_number }}
-          if [[ "${{ github.ref }}" == refs/tags/mobile-v* ]]; then
-            RAW="${{ github.ref_name }}"
-            VERSION="${RAW#mobile-v}"
-            TAG="v${VERSION}"
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            RAW="${{ github.ref_name }}"
-            VERSION="${RAW#v}"
-            TAG="v${VERSION}"
-          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
             RAW="${{ inputs.release_tag }}"
             VERSION="${RAW#v}"
-            TAG="v${VERSION}"
           else
             MAJOR=$(( 1 + RUN_NUM / 100 ))
             MINOR=$(( (RUN_NUM / 10) % 10 ))
             PATCH=$(( RUN_NUM % 10 ))
             VERSION="${MAJOR}.${MINOR}.${PATCH}"
-            TAG="v${VERSION}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "version_code=${RUN_NUM}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release ${TAG} (versionCode=${RUN_NUM})"
-
-  build-android:
-    name: Build Android APK (ubuntu-latest)
-    needs: compute-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+          echo "Android target: v${VERSION} (versionCode=${RUN_NUM})"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -81,6 +63,17 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      - name: Cache Gradle & Android build caches
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.android/build-cache
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json', 'mobile/plugins/**') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
       - name: Install mobile dependencies
         working-directory: mobile
         run: npm ci
@@ -92,8 +85,8 @@ jobs:
       - name: Stamp app version in app.json
         working-directory: mobile
         env:
-          APP_VERSION: ${{ needs.compute-version.outputs.version }}
-          APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
         run: |
           node -e '
             const fs = require("node:fs");
@@ -125,7 +118,7 @@ jobs:
         working-directory: mobile
         run: npx expo prebuild --platform android --non-interactive --no-install
 
-      - name: Build Android Release APK
+      - name: Build Android Release APK (arm64-v8a)
         working-directory: mobile/android
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
@@ -134,12 +127,18 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace
 
-      - name: Stage APK artifacts
+      - name: Stage & publish Android APK to GitHub Release
         env:
-          TAG: ${{ needs.compute-version.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           mkdir -p release-android
           APK_PATH=$(find mobile/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
@@ -148,23 +147,88 @@ jobs:
           fi
           cp "$APK_PATH" release-android/TomatoDispatch-android.apk
           cp "$APK_PATH" "release-android/TomatoDispatch-android-${TAG}.apk"
+
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.env.TAG;
+            const repo = process.env.REPO;
+            const manifest = {
+              tag,
+              version: process.env.VERSION,
+              versionCode: Number(process.env.VERSION_CODE) || 1,
+              publishedAt: new Date().toISOString(),
+              apkUrl: `https://github.com/${repo}/releases/download/${tag}/TomatoDispatch-android.apk`,
+              versionedApkUrl: `https://github.com/${repo}/releases/download/${tag}/TomatoDispatch-android-${tag}.apk`,
+              iosSimulatorUrl: `https://github.com/${repo}/releases/download/${tag}/TomatoDispatch-ios-simulator.app.zip`,
+              iosUnsignedIpaUrl: `https://github.com/${repo}/releases/download/${tag}/TomatoDispatch-ios-unsigned.ipa`
+            };
+            fs.writeFileSync("release-android/update-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
           ls -lh release-android/
 
-      - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-apk
-          path: release-android/*
-          retention-days: 30
+          cat > release-notes.md <<EOF
+          ## Tomato Dispatch Mobile (${TAG})
+
+          Built automatically from commit \`${SHA}\` (Build #${VERSION_CODE}).
+
+          ### Downloads
+          - **Android APK (arm64-v8a, self-updating)**: [\`TomatoDispatch-android.apk\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-android.apk)
+          - **Android Versioned APK**: [\`TomatoDispatch-android-${TAG}.apk\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-android-${TAG}.apk)
+          - **iOS Unsigned IPA (AltStore / Sideloadly / re-sign)**: [\`TomatoDispatch-ios-unsigned.ipa\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-ios-unsigned.ipa) *(attached automatically by the parallel macOS job)*
+          - **iOS Simulator App (macOS Xcode Simulator)**: [\`TomatoDispatch-ios-simulator.app.zip\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-ios-simulator.app.zip) *(attached automatically by the parallel macOS job)*
+          - **Update Metadata**: [\`update-manifest.json\`](https://github.com/${REPO}/releases/download/${TAG}/update-manifest.json)
+
+          ### Android In-App Self-Update Flow
+          Installed Android builds check GitHub Releases (\`/releases/latest\`), fire a local notification when a newer version ships, show an in-app **Update Now** popup with release notes, download the APK with live progress, verify signing certificates, and launch the system package installer in place.
+          EOF
+
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              release-android/TomatoDispatch-android.apk \
+              "release-android/TomatoDispatch-android-${TAG}.apk" \
+              release-android/update-manifest.json \
+              --clobber --repo "${REPO}"
+            gh release edit "${TAG}" \
+              --title "Tomato Dispatch Mobile ${TAG}" \
+              --notes-file release-notes.md \
+              --latest --repo "${REPO}"
+          else
+            gh release create "${TAG}" \
+              release-android/TomatoDispatch-android.apk \
+              "release-android/TomatoDispatch-android-${TAG}.apk" \
+              release-android/update-manifest.json \
+              --title "Tomato Dispatch Mobile ${TAG}" \
+              --notes-file release-notes.md \
+              --target "${SHA}" \
+              --latest --repo "${REPO}"
+          fi
 
   build-ios:
-    name: Build iOS Simulator App & Unsigned IPA (macos-latest)
-    needs: compute-version
-    runs-on: macos-latest
+    name: Build & Release iOS Packages (macos-15-intel)
+    runs-on: macos-15-intel
     timeout-minutes: 45
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Compute version
+        id: ver
+        run: |
+          RUN_NUM=${{ github.run_number }}
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            RAW="${{ inputs.release_tag }}"
+            VERSION="${RAW#v}"
+          else
+            MAJOR=$(( 1 + RUN_NUM / 100 ))
+            MINOR=$(( (RUN_NUM / 10) % 10 ))
+            PATCH=$(( RUN_NUM % 10 ))
+            VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${RUN_NUM}" >> "$GITHUB_OUTPUT"
+          echo "iOS target: v${VERSION} (buildNumber=${RUN_NUM})"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -184,8 +248,8 @@ jobs:
       - name: Stamp app version in app.json
         working-directory: mobile
         env:
-          APP_VERSION: ${{ needs.compute-version.outputs.version }}
-          APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
         run: |
           node -e '
             const fs = require("node:fs");
@@ -211,7 +275,6 @@ jobs:
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
           echo "Building workspace=$WORKSPACE scheme=$SCHEME"
 
-          # 1. Xcode Simulator build
           xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
@@ -224,7 +287,6 @@ jobs:
           SIM_APP=$(find "$RUNNER_TEMP/ios-sim/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -n 1)
           (cd "$(dirname "$SIM_APP")" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-simulator.app.zip" "$(basename "$SIM_APP")")
 
-          # 2. Unsigned device .ipa (AltStore / Sideloadly / re-signing)
           xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
@@ -243,101 +305,25 @@ jobs:
           (cd "$RUNNER_TEMP/ipa-stage" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-unsigned.ipa" Payload)
           ls -lh release-ios/
 
-      - name: Upload iOS artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-packages
-          path: release-ios/*
-          retention-days: 30
-
-  publish-release:
-    name: Publish GitHub Release
-    needs: [compute-version, build-android, build-ios]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download Android artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: android-apk
-          path: release-assets
-
-      - name: Download iOS artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ios-packages
-          path: release-assets
-
-      - name: Write update-manifest.json
-        env:
-          TAG: ${{ needs.compute-version.outputs.tag }}
-          VERSION: ${{ needs.compute-version.outputs.version }}
-          VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
-          REPO: ${{ github.repository }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const tag = process.env.TAG;
-            const repo = process.env.REPO;
-            const manifest = {
-              tag,
-              version: process.env.VERSION,
-              versionCode: Number(process.env.VERSION_CODE) || 1,
-              publishedAt: new Date().toISOString(),
-              apkUrl: `https://github.com/${repo}/releases/download/${tag}/TomatoDispatch-android.apk`,
-              versionedApkUrl: `https://github.com/${repo}/releases/download/${tag}/TomatoDispatch-android-${tag}.apk`,
-              iosSimulatorUrl: `https://github.com/${repo}/releases/download/${tag}/TomatoDispatch-ios-simulator.app.zip`,
-              iosUnsignedIpaUrl: `https://github.com/${repo}/releases/download/${tag}/TomatoDispatch-ios-unsigned.ipa`
-            };
-            fs.writeFileSync("release-assets/update-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
-          '
-          ls -lh release-assets/
-
-      - name: Publish GitHub Release
+      - name: Publish iOS packages to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.compute-version.outputs.tag }}
-          VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          TAG: ${{ steps.ver.outputs.tag }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          cat > release-notes.md <<EOF
-          ## Tomato Dispatch Mobile (${TAG})
-
-          Built automatically from commit \`${SHA}\` (Build #${VERSION_CODE}).
-
-          ### Downloads
-          - **Android APK (installable & self-updating)**: [\`TomatoDispatch-android.apk\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-android.apk)
-          - **Android Versioned APK**: [\`TomatoDispatch-android-${TAG}.apk\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-android-${TAG}.apk)
-          - **iOS Unsigned IPA (AltStore / Sideloadly / re-sign)**: [\`TomatoDispatch-ios-unsigned.ipa\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-ios-unsigned.ipa)
-          - **iOS Simulator App (macOS Xcode Simulator)**: [\`TomatoDispatch-ios-simulator.app.zip\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-ios-simulator.app.zip)
-          - **Update Metadata**: [\`update-manifest.json\`](https://github.com/${REPO}/releases/download/${TAG}/update-manifest.json)
-
-          ### Android In-App Self-Update Flow
-          Installed Android builds automatically check GitHub Releases (\`/releases/latest\`), fire a local notification when a newer version ships, show an in-app **Update Now** popup with release notes, download the APK with live progress, verify signing certificates, and launch the system package installer in place.
-          EOF
-
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
-              release-assets/TomatoDispatch-android.apk \
-              "release-assets/TomatoDispatch-android-${TAG}.apk" \
-              release-assets/TomatoDispatch-ios-simulator.app.zip \
-              release-assets/TomatoDispatch-ios-unsigned.ipa \
-              release-assets/update-manifest.json \
+              release-ios/TomatoDispatch-ios-simulator.app.zip \
+              release-ios/TomatoDispatch-ios-unsigned.ipa \
               --clobber --repo "${REPO}"
-            gh release edit "${TAG}" \
-              --title "Tomato Dispatch Mobile ${TAG}" \
-              --notes-file release-notes.md \
-              --latest --repo "${REPO}"
           else
             gh release create "${TAG}" \
-              release-assets/TomatoDispatch-android.apk \
-              "release-assets/TomatoDispatch-android-${TAG}.apk" \
-              release-assets/TomatoDispatch-ios-simulator.app.zip \
-              release-assets/TomatoDispatch-ios-unsigned.ipa \
-              release-assets/update-manifest.json \
+              release-ios/TomatoDispatch-ios-simulator.app.zip \
+              release-ios/TomatoDispatch-ios-unsigned.ipa \
               --title "Tomato Dispatch Mobile ${TAG}" \
-              --notes-file release-notes.md \
+              --notes "iOS packages for Tomato Dispatch Mobile (${TAG}), built from commit \`${SHA}\`. Android APK uploads automatically from the parallel Ubuntu job." \
               --target "${SHA}" \
               --latest --repo "${REPO}"
           fi
