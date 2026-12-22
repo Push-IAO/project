@@ -1,9 +1,10 @@
 import { createSignal } from 'solid-js'
 import { checkHealthLive } from './api'
+import type { DocId } from './docsIndex'
 import { SAMPLE_ORDERS } from './sampleData'
 import type { EvalActorsResponse, OrderResponse, OrderTrackingEvent, Role } from './types'
 
-export type RouteKey = 'dispatch' | 'orders' | 'rider' | 'ops'
+export type RouteKey = 'dispatch' | 'orders' | 'rider' | 'ops' | 'docs'
 export type DataMode = 'sample' | 'live'
 
 export interface AuthSession {
@@ -45,15 +46,34 @@ function loadPersisted(): PersistedState {
   }
 }
 
-function parseRouteFromHash(): RouteKey {
-  const hash = window.location.hash.replace(/^#\/?/, '').split('?')[0]
-  if (hash === 'orders' || hash === 'rider' || hash === 'ops') return hash
-  return 'dispatch'
+function parseHashState(): { route: RouteKey; docId: DocId } {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  const [pathPart, queryPart] = raw.split('?')
+  const params = new URLSearchParams(queryPart ?? '')
+  const docParam = params.get('doc') as DocId | null
+  const validDocs: DocId[] = [
+    'overview',
+    'architecture',
+    'decisions',
+    'metrics',
+    'backend-api',
+    'keepalive-worker',
+    'contributing',
+    'security',
+    'code-of-conduct',
+  ]
+  const docId: DocId = docParam && validDocs.includes(docParam) ? docParam : 'overview'
+  if (pathPart === 'orders' || pathPart === 'rider' || pathPart === 'ops' || pathPart === 'docs') {
+    return { route: pathPart, docId }
+  }
+  return { route: 'dispatch', docId }
 }
 
 const initial = loadPersisted()
+const initialHash = parseHashState()
 
-export const [route, setRouteSignal] = createSignal<RouteKey>(parseRouteFromHash())
+export const [route, setRouteSignal] = createSignal<RouteKey>(initialHash.route)
+export const [activeDocId, setActiveDocId] = createSignal<DocId>(initialHash.docId)
 export const [mode, setModeSignal] = createSignal<DataMode>(initial.mode)
 export const [session, setSessionSignal] = createSignal<AuthSession | null>(initial.session)
 export const [evalActors, setEvalActorsSignal] = createSignal<EvalActorsResponse | null>(initial.evalActors)
@@ -89,11 +109,25 @@ function persist() {
 
 export function navigate(next: RouteKey) {
   setRouteSignal(next)
-  window.location.hash = next === 'dispatch' ? '#/' : `#/${next}`
+  window.location.hash =
+    next === 'dispatch'
+      ? '#/'
+      : next === 'docs'
+        ? `#/docs?doc=${activeDocId()}`
+        : `#/${next}`
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+export function navigateDoc(docId: DocId) {
+  setActiveDocId(docId)
+  setRouteSignal('docs')
+  window.location.hash = `#/docs?doc=${docId}`
 }
 
 window.addEventListener('hashchange', () => {
-  setRouteSignal(parseRouteFromHash())
+  const next = parseHashState()
+  setRouteSignal(next.route)
+  setActiveDocId(next.docId)
 })
 
 export function setMode(next: DataMode) {
