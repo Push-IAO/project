@@ -6,12 +6,15 @@ interface IconProps {
   color?: string
 }
 
-export function BrandMark({ size = 24, color = '#e04a32' }: IconProps) {
+export function BrandMark({ size = 24 }: IconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 28 28" fill="none">
-      <Circle cx="14" cy="14" r="12" stroke={color} strokeWidth={2.4} />
-      <Circle cx="14" cy="14" r="4.5" fill={color} />
-      <Path d="M14 2v4M26 14h-4M14 26v-4M2 14h4" stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Circle cx="14" cy="15.5" r="10" fill="#c93824" />
+      <Path
+        d="M14 5.3c0-2 1.7-3.4 3.8-3.5-.2 2.1-1.8 3.5-3.8 3.5ZM14 5.3c-.2-1.7-1.6-2.8-3.3-2.8.2 1.7 1.5 2.8 3.3 2.8Z"
+        fill="#26614c"
+      />
+      <Circle cx="14" cy="15.5" r="3.2" fill="#f6f2ea" />
     </Svg>
   )
 }
