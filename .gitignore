@@ -24,7 +24,6 @@ node_modules/
 *.pem
 *.key
 
-# Redis local data
-redis/data/
+# Redis local dump files
 *.rdb
 *.aof

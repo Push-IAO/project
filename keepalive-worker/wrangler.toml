@@ -1,0 +1,12 @@
+name = "tomato-keepalive-worker"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[triggers]
+crons = ["*/10 * * * *"]
+
+[vars]
+# Pings liveness ONLY while idle so Neon Postgres and Redis pools stay untouched (zero connection overflow).
+HEALTH_URL = "https://your-backend.onrender.com/q/health/live"
+# Optional: set READY_URL only during active eval/demo windows if you also want Redis/Neon pre-warmed.
+# READY_URL = "https://your-backend.onrender.com/q/health/ready"

@@ -6,16 +6,17 @@ Real-time food delivery & dispatch system (blank project scaffolds ready for imp
 
 ```text
 .
-├── backend/     # Quarkus 4 (Java 25, GraalVM native image) API, dispatch worker, SSE gateway (Render)
-├── redis/       # Standalone Redis Docker service (Render)
-├── frontend/    # SolidJS + Vite frontend (GitHub Pages via GitHub Actions)
+├── backend/          # Quarkus 4 (Java 25, Mandrel 25 native image) API, dispatch worker, SSE gateway (Render)
+├── keepalive-worker/ # Cloudflare Worker (10-min cron pinging /q/health/live)
+├── frontend/         # SolidJS + Vite frontend (GitHub Pages via GitHub Actions)
 ├── .env.example # Shared environment variable template (Neon Postgres, Redis, Webhook, Eval flag)
 └── .gitignore
 ```
 
 ## Planned Services & Hosting
 - **Backend (`backend/`)**: Quarkus 4 native image built with GraalVM 25, deployed via Docker on Render.
-- **Redis (`redis/`)**: Standalone Redis Docker service on Render.
+- **Redis**: Managed **Render Key Value Free** (Valkey 8.1, Singapore, `noeviction`, `REDIS_MAX_POOL_SIZE=12`).
+- **Keep-Alive (`keepalive-worker/`)**: Cloudflare Worker cron (`*/10 * * * *`) pinging `/q/health/live` so idle DB/Redis pools stay quiet.
 - **Database**: PostgreSQL on **Neon** (to be connected via `DATABASE_URL`).
 - **Frontend (`frontend/`)**: SolidJS app deployed to GitHub Pages via GitHub Actions.
 
