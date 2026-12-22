@@ -40,9 +40,7 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -165,7 +163,6 @@ class LiveDispatchPaymentsAndSupportIntegrationTest {
         Response actors = provisionActors(2, 1, 1, 2);
         String rider1Id = actors.path("riders[0].id");
         String rider1Tok = actors.path("riders[0].token");
-        String rider2Id = actors.path("riders[1].id");
         String rider2Tok = actors.path("riders[1].token");
         String restId = actors.path("restaurants[0].id");
         String custTok = actors.path("customers[0].token");

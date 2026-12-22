@@ -1,7 +1,6 @@
 package com.tomato.live;
 
 import com.tomato.config.RedisKeys;
-import com.tomato.entities.OrderStatus;
 import com.tomato.repositories.DispatchOfferRepository;
 import com.tomato.repositories.OrderRepository;
 import com.tomato.service.DispatchWorkerService;
