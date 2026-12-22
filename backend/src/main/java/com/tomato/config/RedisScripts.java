@@ -130,6 +130,34 @@ public final class RedisScripts {
             return {count, ttl}
             """;
 
+    /**
+     * Seeds rider metadata hashes in 1 RTT per chunk without flooding the Redis connection pool.
+     * KEYS: [1..N]=rider:meta:{id}
+     * ARGV: [1]=ttlSeconds, [2..N+1]=capacity for each rider
+     * Returns: number of riders seeded
+     */
+    public static final String SEED_RIDER_META_BATCH = """
+            local ttl = tonumber(ARGV[1])
+            for i = 1, #KEYS do
+                redis.call('HSET', KEYS[i], 'capacity', ARGV[i + 1], 'active_orders', '0', 'online', '0')
+                redis.call('EXPIRE', KEYS[i], ttl)
+            end
+            return #KEYS
+            """;
+
+    /**
+     * Fetches multiple rider metadata hashes in 1 RTT using a single Redis connection.
+     * KEYS: [1..N]=rider:meta:{id}
+     * Returns: array of HGETALL flat key/value arrays matching KEYS order
+     */
+    public static final String BATCH_HGETALL = """
+            local out = {}
+            for i = 1, #KEYS do
+                out[i] = redis.call('HGETALL', KEYS[i])
+            end
+            return out
+            """;
+
     private RedisScripts() {
     }
 }

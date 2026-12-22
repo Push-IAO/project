@@ -15,18 +15,14 @@ import com.tomato.repositories.ActorRepository;
 import com.tomato.repositories.RestaurantRepository;
 import com.tomato.repositories.RiderRepository;
 import com.tomato.utils.UuidV7;
-import io.quarkus.redis.datasource.ReactiveRedisDataSource;
-import io.quarkus.redis.datasource.hash.ReactiveHashCommands;
-import io.smallrye.mutiny.Uni;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.transaction.Transactional;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 @ApplicationScoped
@@ -51,9 +47,9 @@ public class EvalActorService {
     RiderRepository riderRepository;
 
     @Inject
-    ReactiveRedisDataSource reactiveRedis;
+    RedisLuaExecutor lua;
 
-    @Transactional
+    // Intentionally NOT @Transactional: keeps JDBC connections free during JWT minting and Redis seeding.
     public EvalActorsResponse provision(EvalActorsRequest req) {
         if (!config.eval().enabled()) {
             throw ApiException.notFound("NOT_FOUND", "Eval endpoint is disabled");
@@ -105,27 +101,23 @@ public class EvalActorService {
             customerDtos.add(new EvalActorDto(id, authService.mintToken(id, Role.CUSTOMER, id.toString())));
         }
 
-        // Batched inserts with UUIDv7 keys reduce DB round trips dramatically.
-        actorRepository.persistBatch(actors);
-        riderRepository.persistBatch(riderEntities);
-        restaurantRepository.persistBatch(restaurantEntities);
+        // Batched inserts with UUIDv7 keys inside a minimal DB-only transaction.
+        QuarkusTransaction.requiringNew().run(() -> {
+            actorRepository.persistBatch(actors);
+            riderRepository.persistBatch(riderEntities);
+            restaurantRepository.persistBatch(restaurantEntities);
+        });
 
-        // Pipelined Redis seeding while keeping riders OFFLINE until their first location ping.
+        // Chunked 1-RTT Lua seeding (1 connection per 100 riders) keeps riders OFFLINE until their first ping.
         if (!riderDtos.isEmpty()) {
             try {
-                ReactiveHashCommands<String, String, String> hash = reactiveRedis.hash(String.class);
-                var keys = reactiveRedis.key(String.class);
-                List<Uni<Void>> ops = new ArrayList<>(riderDtos.size() * 2);
+                List<String> metaKeys = new ArrayList<>(riderDtos.size());
+                List<Integer> capacities = new ArrayList<>(riderDtos.size());
                 for (EvalRiderDto rider : riderDtos) {
-                    String metaKey = RedisKeys.riderMeta(rider.id());
-                    ops.add(hash.hset(metaKey, Map.of(
-                            "capacity", String.valueOf(rider.capacity()),
-                            "active_orders", "0",
-                            "online", "0"
-                    )).replaceWithVoid());
-                    ops.add(keys.expire(metaKey, RIDER_META_TTL_SECONDS).replaceWithVoid());
+                    metaKeys.add(RedisKeys.riderMeta(rider.id()));
+                    capacities.add(rider.capacity());
                 }
-                Uni.join().all(ops).andCollectFailures().await().indefinitely();
+                lua.seedRiderMetaBatch(metaKeys, capacities, RIDER_META_TTL_SECONDS);
             } catch (RuntimeException e) {
                 LOG.warnf("Could not pre-seed rider meta in Redis: %s", e.getMessage());
             }

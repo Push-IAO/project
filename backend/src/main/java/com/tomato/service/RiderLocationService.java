@@ -17,11 +17,9 @@ import com.tomato.utils.ActiveOrderCoords;
 import com.tomato.utils.EtaCalculator;
 import com.tomato.utils.EtaCalculator.EtaEstimate;
 import com.tomato.utils.ParseUtils;
-import io.quarkus.redis.datasource.ReactiveRedisDataSource;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.sortedset.ScoreRange;
 import io.quarkus.scheduler.Scheduled;
-import io.smallrye.mutiny.Uni;
 import io.vertx.redis.client.Response;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -51,9 +49,6 @@ public class RiderLocationService {
 
     @Inject
     RedisDataSource redis;
-
-    @Inject
-    ReactiveRedisDataSource reactiveRedis;
 
     @Inject
     RedisLuaExecutor lua;
@@ -189,7 +184,7 @@ public class RiderLocationService {
         }
     }
 
-    // Pipelines Redis HGETALL reads and persists dirty positions in a single PostgreSQL unnest() batch.
+    // Fetches dirty rider hashes via chunked 1-RTT Lua and persists in a single PostgreSQL unnest() batch.
     @Scheduled(every = "30s")
     @Transactional
     public void flushDirtyLocations() {
@@ -205,20 +200,20 @@ public class RiderLocationService {
         }
 
         List<UUID> riderIds = new ArrayList<>(dirtyIds.size());
-        List<Uni<Map<String, String>>> fetches = new ArrayList<>(dirtyIds.size());
+        List<String> metaKeys = new ArrayList<>(dirtyIds.size());
         for (String rawId : dirtyIds) {
             try {
                 UUID riderId = UUID.fromString(rawId);
                 riderIds.add(riderId);
-                fetches.add(reactiveRedis.hash(String.class).hgetall(RedisKeys.riderMeta(riderId)));
+                metaKeys.add(RedisKeys.riderMeta(riderId));
             } catch (IllegalArgumentException ignored) {
             }
         }
-        if (fetches.isEmpty()) {
+        if (metaKeys.isEmpty()) {
             return;
         }
 
-        List<Map<String, String>> metas = Uni.join().all(fetches).andCollectFailures().await().indefinitely();
+        List<Map<String, String>> metas = lua.batchHgetall(metaKeys);
         List<RiderLocationSnapshot> snapshots = new ArrayList<>(riderIds.size());
         for (int i = 0; i < riderIds.size(); i++) {
             Map<String, String> meta = metas.get(i);

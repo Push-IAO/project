@@ -19,12 +19,10 @@ import com.tomato.utils.RouteBatchingScorer.RouteLeg;
 import com.tomato.utils.SurgeCalculator;
 import com.tomato.utils.UuidV7;
 import io.quarkus.narayana.jta.QuarkusTransaction;
-import io.quarkus.redis.datasource.ReactiveRedisDataSource;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.geo.GeoSearchArgs;
 import io.quarkus.redis.datasource.geo.GeoUnit;
 import io.quarkus.redis.datasource.geo.GeoValue;
-import io.smallrye.mutiny.Uni;
 import io.vertx.redis.client.Response;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -42,7 +40,7 @@ import java.util.UUID;
 
 /**
  * Separated transactional bean so DispatchWorkerService never bypasses the CDI @Transactional proxy.
- * Pipelines rider metadata fetches in 1 RTT and scores candidates using surge + route batching.
+ * Batches rider metadata fetches in 1 RTT via Lua EVALSHA and scores candidates using surge + route batching.
  */
 @ApplicationScoped
 public class DispatchAttemptService {
@@ -71,9 +69,6 @@ public class DispatchAttemptService {
 
     @Inject
     RedisDataSource redis;
-
-    @Inject
-    ReactiveRedisDataSource reactiveRedis;
 
     @Inject
     RedisLuaExecutor lua;
@@ -128,7 +123,7 @@ public class DispatchAttemptService {
             }
 
             List<CandidateRef> eligibleRefs = new ArrayList<>(geoCandidates.size());
-            List<Uni<Map<String, String>>> metaFetches = new ArrayList<>(geoCandidates.size());
+            List<String> metaKeys = new ArrayList<>(geoCandidates.size());
 
             for (GeoValue<String> candidate : geoCandidates) {
                 String rawRiderId = candidate.member();
@@ -145,14 +140,14 @@ public class DispatchAttemptService {
                         ? candidate.distance().getAsDouble()
                         : EtaCalculator.haversineKm(order.pickupLat(), order.pickupLng(), order.dropoffLat(), order.dropoffLng());
                 eligibleRefs.add(new CandidateRef(riderId, rawRiderId, distanceKm));
-                metaFetches.add(reactiveRedis.hash(String.class).hgetall(RedisKeys.riderMeta(riderId)));
+                metaKeys.add(RedisKeys.riderMeta(riderId));
             }
             if (eligibleRefs.isEmpty()) {
                 continue;
             }
 
-            // Pipeline all candidate metadata reads in 1 RTT instead of up to 20 sequential HGETALLs.
-            List<Map<String, String>> metas = Uni.join().all(metaFetches).andCollectFailures().await().indefinitely();
+            // Single-connection 1-RTT Lua batch read instead of up to 20 concurrent HGETALL checkouts.
+            List<Map<String, String>> metas = lua.batchHgetall(metaKeys);
 
             List<ScoredCandidate> preferred = new ArrayList<>(eligibleRefs.size());
             List<ScoredCandidate> incompatibleBusyFallback = new ArrayList<>();
