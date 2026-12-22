@@ -204,10 +204,9 @@ jobs:
           fi
 
   build-ios:
-    name: Build & Release iOS Packages (macos-15-intel)
-    runs-on: macos-15-intel
+    name: Build & Release iOS Packages (macos-26-intel)
+    runs-on: macos-26-intel
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -271,11 +270,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-ios
+          echo "Active Xcode:"
+          xcodebuild -version
           WORKSPACE=$(find mobile/ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
           echo "Building workspace=$WORKSPACE scheme=$SCHEME"
 
-          # 1. Xcode Simulator build (explicit generic destination avoids exit 65 on macos-15-intel)
+          # 1. Xcode Simulator build (Xcode 26+ required for Expo SDK 58 / RN 0.88)
           if ! xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
@@ -285,14 +286,17 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/ios-sim" \
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            build 2>&1 | tee "$RUNNER_TEMP/xcode-sim.log"; then
-            echo "### iOS Simulator build errors" >> "$GITHUB_STEP_SUMMARY"
-            grep -E "error:|BUILD FAILED" "$RUNNER_TEMP/xcode-sim.log" | tail -n 30 >> "$GITHUB_STEP_SUMMARY" || true
+            build > "$RUNNER_TEMP/xcode-sim.log" 2>&1; then
+            echo "=== iOS Simulator build errors ==="
+            grep -E "error:|BUILD FAILED|fatal error:" "$RUNNER_TEMP/xcode-sim.log" | tail -n 40 || true
+            echo "=== Tail of xcode-sim.log ==="
+            tail -n 60 "$RUNNER_TEMP/xcode-sim.log" || true
             exit 1
           fi
 
           SIM_APP=$(find "$RUNNER_TEMP/ios-sim/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -n 1)
           (cd "$(dirname "$SIM_APP")" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-simulator.app.zip" "$(basename "$SIM_APP")")
+          echo "Simulator app packaged cleanly."
 
           # 2. Unsigned device .ipa (AltStore / Sideloadly / re-signing)
           if ! xcodebuild \
@@ -306,9 +310,11 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            build 2>&1 | tee "$RUNNER_TEMP/xcode-dev.log"; then
-            echo "### iOS Device IPA build errors" >> "$GITHUB_STEP_SUMMARY"
-            grep -E "error:|BUILD FAILED" "$RUNNER_TEMP/xcode-dev.log" | tail -n 30 >> "$GITHUB_STEP_SUMMARY" || true
+            build > "$RUNNER_TEMP/xcode-dev.log" 2>&1; then
+            echo "=== iOS Device IPA build errors ==="
+            grep -E "error:|BUILD FAILED|fatal error:" "$RUNNER_TEMP/xcode-dev.log" | tail -n 40 || true
+            echo "=== Tail of xcode-dev.log ==="
+            tail -n 60 "$RUNNER_TEMP/xcode-dev.log" || true
             echo "Proceeding with Simulator .app artifact only."
           else
             DEV_APP=$(find "$RUNNER_TEMP/ios-device/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
@@ -316,6 +322,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/ipa-stage/Payload"
             cp -R "$DEV_APP" "$RUNNER_TEMP/ipa-stage/Payload/"
             (cd "$RUNNER_TEMP/ipa-stage" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-unsigned.ipa" Payload)
+            echo "Unsigned IPA packaged cleanly."
           fi
           ls -lh release-ios/
 
