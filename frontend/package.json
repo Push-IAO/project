@@ -10,7 +10,9 @@
   },
   "dependencies": {
     "@solidjs/web": "^2.0.5",
-    "solid-js": "^2.0.5"
+    "@tailwindcss/vite": "^4.3.5",
+    "solid-js": "^2.0.5",
+    "tailwindcss": "^4.3.5"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
