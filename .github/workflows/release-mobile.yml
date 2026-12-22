@@ -290,33 +290,51 @@ jobs:
           ls -lh release-assets/
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.compute-version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: Tomato Dispatch Mobile ${{ needs.compute-version.outputs.tag }}
-          draft: false
-          prerelease: false
-          make_latest: "true"
-          body: |
-            ## Tomato Dispatch Mobile (${{ needs.compute-version.outputs.tag }})
-
-            Built automatically from commit `${{ github.sha }}` (Build #${{ needs.compute-version.outputs.version_code }}).
-
-            ### Downloads
-            - **Android APK (installable & self-updating)**: [`TomatoDispatch-android.apk`](https://github.com/${{ github.repository }}/releases/download/${{ needs.compute-version.outputs.tag }}/TomatoDispatch-android.apk)
-            - **Android Versioned APK**: [`TomatoDispatch-android-${{ needs.compute-version.outputs.tag }}.apk`](https://github.com/${{ github.repository }}/releases/download/${{ needs.compute-version.outputs.tag }}/TomatoDispatch-android-${{ needs.compute-version.outputs.tag }}.apk)
-            - **iOS Unsigned IPA (AltStore / Sideloadly / re-sign)**: [`TomatoDispatch-ios-unsigned.ipa`](https://github.com/${{ github.repository }}/releases/download/${{ needs.compute-version.outputs.tag }}/TomatoDispatch-ios-unsigned.ipa)
-            - **iOS Simulator App (macOS Xcode Simulator)**: [`TomatoDispatch-ios-simulator.app.zip`](https://github.com/${{ github.repository }}/releases/download/${{ needs.compute-version.outputs.tag }}/TomatoDispatch-ios-simulator.app.zip)
-            - **Update Metadata**: [`update-manifest.json`](https://github.com/${{ github.repository }}/releases/download/${{ needs.compute-version.outputs.tag }}/update-manifest.json)
-
-            ### Android In-App Self-Update Flow
-            Installed Android builds automatically check GitHub Releases (`/releases/latest`), fire a local notification when a newer version ships, show an in-app **Update Now** popup with release notes, download the APK with live progress, verify signing certificates, and launch the system package installer in place.
-          files: |
-            release-assets/TomatoDispatch-android.apk
-            release-assets/TomatoDispatch-android-${{ needs.compute-version.outputs.tag }}.apk
-            release-assets/TomatoDispatch-ios-simulator.app.zip
-            release-assets/TomatoDispatch-ios-unsigned.ipa
-            release-assets/update-manifest.json
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.compute-version.outputs.tag }}
+          VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## Tomato Dispatch Mobile (${TAG})
+
+          Built automatically from commit \`${SHA}\` (Build #${VERSION_CODE}).
+
+          ### Downloads
+          - **Android APK (installable & self-updating)**: [\`TomatoDispatch-android.apk\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-android.apk)
+          - **Android Versioned APK**: [\`TomatoDispatch-android-${TAG}.apk\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-android-${TAG}.apk)
+          - **iOS Unsigned IPA (AltStore / Sideloadly / re-sign)**: [\`TomatoDispatch-ios-unsigned.ipa\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-ios-unsigned.ipa)
+          - **iOS Simulator App (macOS Xcode Simulator)**: [\`TomatoDispatch-ios-simulator.app.zip\`](https://github.com/${REPO}/releases/download/${TAG}/TomatoDispatch-ios-simulator.app.zip)
+          - **Update Metadata**: [\`update-manifest.json\`](https://github.com/${REPO}/releases/download/${TAG}/update-manifest.json)
+
+          ### Android In-App Self-Update Flow
+          Installed Android builds automatically check GitHub Releases (\`/releases/latest\`), fire a local notification when a newer version ships, show an in-app **Update Now** popup with release notes, download the APK with live progress, verify signing certificates, and launch the system package installer in place.
+          EOF
+
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              release-assets/TomatoDispatch-android.apk \
+              "release-assets/TomatoDispatch-android-${TAG}.apk" \
+              release-assets/TomatoDispatch-ios-simulator.app.zip \
+              release-assets/TomatoDispatch-ios-unsigned.ipa \
+              release-assets/update-manifest.json \
+              --clobber --repo "${REPO}"
+            gh release edit "${TAG}" \
+              --title "Tomato Dispatch Mobile ${TAG}" \
+              --notes-file release-notes.md \
+              --latest --repo "${REPO}"
+          else
+            gh release create "${TAG}" \
+              release-assets/TomatoDispatch-android.apk \
+              "release-assets/TomatoDispatch-android-${TAG}.apk" \
+              release-assets/TomatoDispatch-ios-simulator.app.zip \
+              release-assets/TomatoDispatch-ios-unsigned.ipa \
+              release-assets/update-manifest.json \
+              --title "Tomato Dispatch Mobile ${TAG}" \
+              --notes-file release-notes.md \
+              --target "${SHA}" \
+              --latest --repo "${REPO}"
+          fi
