@@ -27,6 +27,7 @@ import {
 import type { SampleRiderPin } from './lib/types'
 import { AuthDrawer } from './components/AuthDrawer'
 import { CityMap } from './components/CityMap'
+import { DownloadSection } from './components/DownloadSection'
 import {
   BrandMark,
   IconArrowRight,
@@ -373,6 +374,12 @@ export function App() {
                   >
                     Read Full Docs <IconArrowRight class="h-4 w-4" />
                   </button>
+                  <a
+                    href="#download"
+                    class="inline-flex min-h-[2.75rem] items-center justify-center rounded-[0.65rem] border border-mint/35 bg-mint/12 px-4 py-2 text-sm font-medium text-mint hover:bg-mint/22"
+                  >
+                    Get Mobile App
+                  </a>
                   <Show when={evalActors() || session()}>
                     <button
                       type="button"
@@ -539,7 +546,10 @@ export function App() {
             </div>
           </section>
 
-          {/* BAND 4 — Warm Parchment API Contract Reference */}
+          {/* BAND 4 — Mobile App Download & Self-Update Flow */}
+          <DownloadSection />
+
+          {/* BAND 5 — Warm Parchment API Contract Reference */}
           <section class="bg-parchment py-14 sm:py-20">
             <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
               <div class="flex flex-wrap items-end justify-between gap-4">
@@ -657,6 +667,21 @@ export function App() {
             >
               Docs Library
             </button>
+            <a
+              href="#download"
+              onClick={(e) => {
+                if (route() !== 'dispatch') {
+                  e.preventDefault()
+                  navigate('dispatch')
+                  window.setTimeout(() => {
+                    document.getElementById('download')?.scrollIntoView({ behavior: 'smooth' })
+                  }, 60)
+                }
+              }}
+              class="hover:text-ivory"
+            >
+              Download App
+            </a>
             <a href={`${API_BASE_URL}/docs/`} target="_blank" rel="noreferrer" class="hover:text-ivory">
               Swagger UI
             </a>
