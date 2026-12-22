@@ -203,10 +203,10 @@ jobs:
               --latest --repo "${REPO}"
           fi
 
-  build-ios:
-    name: Build & Release iOS Packages (macos-26-intel)
+  build-ios-ipa:
+    name: Build & Release iOS Unsigned IPA (macos-26-intel)
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -227,7 +227,7 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "version_code=${RUN_NUM}" >> "$GITHUB_OUTPUT"
-          echo "iOS target: v${VERSION} (buildNumber=${RUN_NUM})"
+          echo "iOS IPA target: v${VERSION} (buildNumber=${RUN_NUM})"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -235,6 +235,16 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: mobile/package-lock.json
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            mobile/ios/Pods
+          key: cocoapods-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json') }}
+          restore-keys: |
+            cocoapods-${{ runner.os }}-
 
       - name: Install mobile dependencies
         working-directory: mobile
@@ -266,67 +276,47 @@ jobs:
         working-directory: mobile/ios
         run: pod install
 
-      - name: Build iOS Simulator .app and Unsigned .ipa
+      - name: Build Unsigned Device .ipa (arm64)
         run: |
           set -euo pipefail
           mkdir -p release-ios
-          echo "Active Xcode:"
           xcodebuild -version
           WORKSPACE=$(find mobile/ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+          echo "Building unsigned IPA: workspace=$WORKSPACE scheme=$SCHEME"
 
-          # 1. Xcode Simulator build (Xcode 26+ required for Expo SDK 58 / RN 0.88)
-          if ! xcodebuild \
-            -workspace "$WORKSPACE" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphonesimulator \
-            -destination "generic/platform=iOS Simulator" \
-            -derivedDataPath "$RUNNER_TEMP/ios-sim" \
-            CODE_SIGNING_ALLOWED=NO \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build > "$RUNNER_TEMP/xcode-sim.log" 2>&1; then
-            echo "=== iOS Simulator build errors ==="
-            grep -E "error:|BUILD FAILED|fatal error:" "$RUNNER_TEMP/xcode-sim.log" | tail -n 40 || true
-            echo "=== Tail of xcode-sim.log ==="
-            tail -n 60 "$RUNNER_TEMP/xcode-sim.log" || true
-            exit 1
-          fi
-
-          SIM_APP=$(find "$RUNNER_TEMP/ios-sim/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -n 1)
-          (cd "$(dirname "$SIM_APP")" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-simulator.app.zip" "$(basename "$SIM_APP")")
-          echo "Simulator app packaged cleanly."
-
-          # 2. Unsigned device .ipa (AltStore / Sideloadly / re-signing)
-          if ! xcodebuild \
+          set +e
+          xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath "$RUNNER_TEMP/ios-device" \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            build > "$RUNNER_TEMP/xcode-dev.log" 2>&1; then
-            echo "=== iOS Device IPA build errors ==="
+            build 2>&1 \
+            | tee "$RUNNER_TEMP/xcode-dev.log" \
+            | grep -E --line-buffered "^(Compile|SwiftCompile|Ld |Link|PhaseScriptExecution|Sign|Touch|▸|\*\*|.*error:|.*fatal error:)" | cut -c1-160
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "=== iOS IPA build errors (exit $RC) ==="
             grep -E "error:|BUILD FAILED|fatal error:" "$RUNNER_TEMP/xcode-dev.log" | tail -n 40 || true
-            echo "=== Tail of xcode-dev.log ==="
-            tail -n 60 "$RUNNER_TEMP/xcode-dev.log" || true
-            echo "Proceeding with Simulator .app artifact only."
-          else
-            DEV_APP=$(find "$RUNNER_TEMP/ios-device/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
-            rm -rf "$RUNNER_TEMP/ipa-stage"
-            mkdir -p "$RUNNER_TEMP/ipa-stage/Payload"
-            cp -R "$DEV_APP" "$RUNNER_TEMP/ipa-stage/Payload/"
-            (cd "$RUNNER_TEMP/ipa-stage" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-unsigned.ipa" Payload)
-            echo "Unsigned IPA packaged cleanly."
+            exit "$RC"
           fi
+
+          DEV_APP=$(find "$RUNNER_TEMP/ios-device/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
+          rm -rf "$RUNNER_TEMP/ipa-stage"
+          mkdir -p "$RUNNER_TEMP/ipa-stage/Payload"
+          cp -R "$DEV_APP" "$RUNNER_TEMP/ipa-stage/Payload/"
+          (cd "$RUNNER_TEMP/ipa-stage" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-unsigned.ipa" Payload)
           ls -lh release-ios/
 
-      - name: Publish iOS packages to GitHub Release
+      - name: Publish Unsigned IPA to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}
@@ -334,19 +324,139 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          FILES=()
-          [ -f release-ios/TomatoDispatch-ios-simulator.app.zip ] && FILES+=(release-ios/TomatoDispatch-ios-simulator.app.zip)
-          [ -f release-ios/TomatoDispatch-ios-unsigned.ipa ] && FILES+=(release-ios/TomatoDispatch-ios-unsigned.ipa)
-          if [ ${#FILES[@]} -eq 0 ]; then
-            echo "No iOS artifacts produced."
-            exit 1
-          fi
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${FILES[@]}" --clobber --repo "${REPO}"
+            gh release upload "${TAG}" release-ios/TomatoDispatch-ios-unsigned.ipa --clobber --repo "${REPO}"
           else
-            gh release create "${TAG}" "${FILES[@]}" \
+            gh release create "${TAG}" release-ios/TomatoDispatch-ios-unsigned.ipa \
               --title "Tomato Dispatch Mobile ${TAG}" \
-              --notes "iOS packages for Tomato Dispatch Mobile (${TAG}), built from commit \`${SHA}\`. Android APK uploads automatically from the parallel Ubuntu job." \
+              --notes "Unsigned iOS IPA for Tomato Dispatch Mobile (${TAG}), built from commit \`${SHA}\`." \
+              --target "${SHA}" \
+              --latest --repo "${REPO}"
+          fi
+
+  build-ios-simulator:
+    name: Build & Release iOS Simulator App (macos-26-intel)
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Compute version
+        id: ver
+        run: |
+          RUN_NUM=${{ github.run_number }}
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            RAW="${{ inputs.release_tag }}"
+            VERSION="${RAW#v}"
+          else
+            MAJOR=$(( 1 + RUN_NUM / 100 ))
+            MINOR=$(( (RUN_NUM / 10) % 10 ))
+            PATCH=$(( RUN_NUM % 10 ))
+            VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${RUN_NUM}" >> "$GITHUB_OUTPUT"
+          echo "iOS Simulator target: v${VERSION} (buildNumber=${RUN_NUM})"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            mobile/ios/Pods
+          key: cocoapods-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json') }}
+          restore-keys: |
+            cocoapods-${{ runner.os }}-
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci
+
+      - name: Sync repository docs
+        working-directory: mobile
+        run: npm run sync-docs
+
+      - name: Stamp app version in app.json
+        working-directory: mobile
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            cfg.expo.version = process.env.APP_VERSION;
+            cfg.expo.ios.buildNumber = String(process.env.APP_VERSION_CODE || "1");
+            fs.writeFileSync("app.json", JSON.stringify(cfg, null, 2) + "\n");
+          '
+
+      - name: Generate iOS project (Expo prebuild)
+        working-directory: mobile
+        run: npx expo prebuild --platform ios --non-interactive --no-install
+
+      - name: Install CocoaPods dependencies
+        working-directory: mobile/ios
+        run: pod install
+
+      - name: Build Simulator .app (x86_64 single-arch for speed)
+        run: |
+          set -euo pipefail
+          mkdir -p release-ios
+          xcodebuild -version
+          WORKSPACE=$(find mobile/ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building Simulator app: workspace=$WORKSPACE scheme=$SCHEME"
+
+          set +e
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/ios-sim" \
+            ARCHS=x86_64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build 2>&1 \
+            | tee "$RUNNER_TEMP/xcode-sim.log" \
+            | grep -E --line-buffered "^(Compile|SwiftCompile|Ld |Link|PhaseScriptExecution|Sign|Touch|▸|\*\*|.*error:|.*fatal error:)" | cut -c1-160
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "=== iOS Simulator build errors (exit $RC) ==="
+            grep -E "error:|BUILD FAILED|fatal error:" "$RUNNER_TEMP/xcode-sim.log" | tail -n 40 || true
+            exit "$RC"
+          fi
+
+          SIM_APP=$(find "$RUNNER_TEMP/ios-sim/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -n 1)
+          (cd "$(dirname "$SIM_APP")" && zip -r "$GITHUB_WORKSPACE/release-ios/TomatoDispatch-ios-simulator.app.zip" "$(basename "$SIM_APP")")
+          ls -lh release-ios/
+
+      - name: Publish Simulator App to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-ios/TomatoDispatch-ios-simulator.app.zip --clobber --repo "${REPO}"
+          else
+            gh release create "${TAG}" release-ios/TomatoDispatch-ios-simulator.app.zip \
+              --title "Tomato Dispatch Mobile ${TAG}" \
+              --notes "iOS Simulator app for Tomato Dispatch Mobile (${TAG}), built from commit \`${SHA}\`." \
               --target "${SHA}" \
               --latest --repo "${REPO}"
           fi
