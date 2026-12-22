@@ -21,6 +21,10 @@ public class FallbackExceptionMapper implements ExceptionMapper<Throwable> {
         if (e instanceof DateTimeParseException) {
             return ErrorResponseBuilder.build(400, "INVALID_TIMESTAMP", "Invalid ISO-8601 timestamp format");
         }
+        Response transientDb = PersistenceExceptionMapper.mapTransientDbError(e);
+        if (transientDb != null) {
+            return transientDb;
+        }
         if (isRedisFailure(e)) {
             LOG.errorf(e, "Redis unavailable [request_id=%s]", RequestCorrelationFilter.currentRequestId());
             return ErrorResponseBuilder.build(503, "REDIS_UNAVAILABLE", "Realtime data store is temporarily unavailable");

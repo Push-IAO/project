@@ -33,14 +33,15 @@ quarkus:
   # PostgreSQL (Neon) — Agroal pool + pgjdbc batch rewriting & PgBouncer safety
   datasource:
     db-kind: postgresql
+    db-version: ${DB_VERSION:16.0}
     active: ${DB_ACTIVE:false}
     username: ${DATABASE_USERNAME:postgres}
     password: ${DATABASE_PASSWORD:postgres}
     jdbc:
       url: ${JDBC_DATABASE_URL:jdbc:postgresql://localhost:5432/tomato?sslmode=require}
-      min-size: ${DB_POOL_MIN:2}
+      min-size: ${DB_POOL_MIN:0}
       max-size: ${DB_POOL_MAX:25}
-      initial-size: ${DB_POOL_MIN:2}
+      initial-size: ${DB_POOL_INITIAL:0}
       acquisition-timeout: 15S
       max-lifetime: 25M
       idle-removal-interval: 2M
@@ -59,6 +60,10 @@ quarkus:
 
   # Hibernate ORM (Quarkus 4 uses schema-management.strategy) — JDBC batching tuned
   hibernate-orm:
+    database:
+      start-offline: true
+      version-check:
+        enabled: false
     schema-management:
       strategy: none
     statistics: false

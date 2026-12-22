@@ -108,14 +108,13 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
     public record OfferRiderRef(UUID offerId, UUID riderId) {
     }
 
-    @SuppressWarnings("unchecked")
     public List<OfferRiderRef> cancelOtherPendingOffersReturningRefs(UUID orderId, UUID acceptedOfferId, Instant now) {
         List<Object[]> rows = getEntityManager().createNativeQuery("""
                         UPDATE dispatch_offers
                         SET status = 'CANCELLED', responded_at = :now
                         WHERE order_id = :orderId AND id <> :acceptedOfferId AND status = 'PENDING'
                         RETURNING id, rider_id
-                        """)
+                        """, Object[].class)
                 .setParameter("orderId", orderId)
                 .setParameter("acceptedOfferId", acceptedOfferId)
                 .setParameter("now", Timestamp.from(now))
@@ -125,14 +124,13 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .toList();
     }
 
-    @SuppressWarnings("unchecked")
     public List<OfferRiderRef> cancelAllPendingOffersReturningRefs(UUID orderId, Instant now) {
         List<Object[]> rows = getEntityManager().createNativeQuery("""
                         UPDATE dispatch_offers
                         SET status = 'CANCELLED', responded_at = :now
                         WHERE order_id = :orderId AND status = 'PENDING'
                         RETURNING id, rider_id
-                        """)
+                        """, Object[].class)
                 .setParameter("orderId", orderId)
                 .setParameter("now", Timestamp.from(now))
                 .getResultList();

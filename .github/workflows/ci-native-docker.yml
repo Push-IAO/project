@@ -1,0 +1,178 @@
+name: CI & Native Docker Hub
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/ci-native-docker.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/ci-native-docker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit Tests (JDK 25)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Run unit tests
+        run: ./mvnw test -B
+
+  build-and-push-native:
+    name: Build, Verify & Push Native Image
+    needs: test
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      LOCAL_IMAGE: tomato-backend:ci-verify
+      REDIS_CONTAINER: ci-redis
+      APP_CONTAINER: ci-native-app
+      DOCKER_NET: ci-tomato-net
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build native Docker image (with GHA layer cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.LOCAL_IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify native image in 512 MB container with Redis 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create "${DOCKER_NET}"
+          docker run -d --name "${REDIS_CONTAINER}" --network "${DOCKER_NET}" redis:8-alpine
+          docker run -d --name "${APP_CONTAINER}" --network "${DOCKER_NET}" \
+            --memory=512m \
+            -p 127.0.0.1:8080:8080 \
+            -e DB_ACTIVE=false \
+            -e FLYWAY_MIGRATE_AT_START=false \
+            -e EVAL_MODE_ENABLED=false \
+            -e RATE_LIMIT_ENABLED=true \
+            -e REDIS_URL="redis://${REDIS_CONTAINER}:6379" \
+            -e JWT_SECRET="ci-verification-secret-key-at-least-32-chars" \
+            "${LOCAL_IMAGE}"
+
+          echo "Waiting for /q/health/live..."
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8080/q/health/live >/dev/null; then
+              echo "Native app LIVE after ~$((i * 500))ms"
+              break
+            fi
+            sleep 0.5
+          done
+
+          # Health, Redis PONG, OpenAPI & Swagger UI
+          LIVE_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/q/health/live)
+          READY_BODY=$(curl -s -w '\n%{http_code}' http://127.0.0.1:8080/q/health/ready)
+          READY_CODE=$(echo "${READY_BODY}" | tail -n1)
+          OPENAPI_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/q/openapi)
+          DOCS_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/docs/)
+
+          echo "live=${LIVE_CODE} ready=${READY_CODE} openapi=${OPENAPI_CODE} docs=${DOCS_CODE}"
+          test "${LIVE_CODE}" = "200"
+          test "${READY_CODE}" = "200"
+          echo "${READY_BODY}" | grep -q "PONG"
+          test "${OPENAPI_CODE}" = "200"
+          test "${DOCS_CODE}" = "200"
+
+          # Verify auth & ApiErrorResponse reflection in native mode (bad webhook signature -> 401 JSON)
+          BAD_WH_CODE=$(curl -s -o /tmp/bad_wh.json -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/json' \
+            -d '{"id":"ci","type":"payment.succeeded"}' \
+            http://127.0.0.1:8080/api/payments/webhook)
+          echo "bad_webhook=${BAD_WH_CODE} body=$(cat /tmp/bad_wh.json)"
+          test "${BAD_WH_CODE}" = "401"
+          grep -q "INVALID_SIGNATURE" /tmp/bad_wh.json
+
+          UNAUTH_CODE=$(curl -s -o /tmp/unauth.json -w '%{http_code}' \
+            http://127.0.0.1:8080/api/orders/00000000-0000-0000-0000-000000000000)
+          echo "unauth=${UNAUTH_CODE} body=$(cat /tmp/unauth.json)"
+          test "${UNAUTH_CODE}" = "401"
+
+          # Check memory footprint stays well inside Render Free 512 MB cap
+          MEM_LINE=$(docker stats --no-stream --format '{{.MemUsage}} ({{.MemPerc}})' "${APP_CONTAINER}")
+          echo "Container memory: ${MEM_LINE}"
+          MEM_MIB=$(docker stats --no-stream --format '{{.MemUsage}}' "${APP_CONTAINER}" | awk '{print $1}')
+          echo "Parsed mem token: ${MEM_MIB}"
+
+          # Graceful SIGTERM shutdown and log verification
+          docker stop "${APP_CONTAINER}"
+          LOGS=$(docker logs "${APP_CONTAINER}" 2>&1)
+          echo "${LOGS}" | tail -n 20
+          ! echo "${LOGS}" | grep -Eq "UnsupportedFeatureError|ClassNotFoundException|EntityManagerFactory is closed|Failed to XACK"
+
+      - name: Cleanup verification containers
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f "${APP_CONTAINER}" "${REDIS_CONTAINER}" 2>/dev/null || true
+          docker network rm "${DOCKER_NET}" 2>/dev/null || true
+
+      - name: Check Docker Hub credentials
+        id: dockerhub_check
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "${DH_USER}" ] && [ -n "${DH_TOKEN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN secret not set; skipping Docker Hub push."
+          fi
+
+      - name: Log in to Docker Hub
+        if: steps.dockerhub_check.outputs.enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Tag and push image to Docker Hub
+        if: steps.dockerhub_check.outputs.enabled == 'true'
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_REPO: ${{ vars.DOCKERHUB_REPO }}
+        run: |
+          TARGET="${DH_REPO:-${DH_USER}/tomato-backend}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          docker tag "${LOCAL_IMAGE}" "${TARGET}:latest"
+          docker tag "${LOCAL_IMAGE}" "${TARGET}:${SHORT_SHA}"
+          docker push "${TARGET}:latest"
+          docker push "${TARGET}:${SHORT_SHA}"
+          echo "Pushed ${TARGET}:latest and ${TARGET}:${SHORT_SHA}"

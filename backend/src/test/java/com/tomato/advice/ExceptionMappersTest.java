@@ -145,6 +145,19 @@ class ExceptionMappersTest {
             Response redisErr = fallback.toResponse(redisCause);
             assertEquals(503, redisErr.getStatus());
             assertEquals("REDIS_UNAVAILABLE", ((ApiErrorResponse) redisErr.getEntity()).code());
+
+            SQLException dnsErr = new SQLException("The connection attempt failed.", "08001");
+            Response dbDns = fallback.toResponse(new RuntimeException("tx commit failed", dnsErr));
+            assertEquals(503, dbDns.getStatus());
+            assertEquals("DB_UNAVAILABLE", ((ApiErrorResponse) dbDns.getEntity()).code());
+            assertEquals("1", dbDns.getHeaderString("Retry-After"));
+
+            PersistenceExceptionMapper dbMapper = new PersistenceExceptionMapper();
+            SQLException ioErr = new SQLException("An I/O error occurred while sending to the backend.", "08006");
+            Response dbIo = dbMapper.toResponse(new jakarta.persistence.PersistenceException("batch failed", ioErr));
+            assertEquals(503, dbIo.getStatus());
+            assertEquals("DB_UNAVAILABLE", ((ApiErrorResponse) dbIo.getEntity()).code());
+            assertEquals("1", dbIo.getHeaderString("Retry-After"));
         } finally {
             fallbackLogger.setLevel(previousLevel);
         }

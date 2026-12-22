@@ -23,13 +23,12 @@ public class PersistenceExceptionMapper implements ExceptionMapper<PersistenceEx
         if (e instanceof NoResultException) {
             return ErrorResponseBuilder.build(404, "NOT_FOUND", "Requested record not found");
         }
+        Response transientErr = mapTransientDbError(e);
+        if (transientErr != null) {
+            return transientErr;
+        }
         Throwable cause = e;
         while (cause != null) {
-            if (cause instanceof SQLTransientConnectionException || isAcquisitionTimeout(cause)) {
-                Response busy = ErrorResponseBuilder.build(503, "DB_BUSY", "Database pool is busy; please retry");
-                busy.getHeaders().putSingle("Retry-After", "1");
-                return busy;
-            }
             if (cause instanceof LockAcquisitionException) {
                 return ErrorResponseBuilder.build(409, "CONCURRENT_MODIFICATION", "Resource was modified concurrently; please retry");
             }
@@ -46,6 +45,29 @@ public class PersistenceExceptionMapper implements ExceptionMapper<PersistenceEx
         }
         LOG.errorf(e, "Database error [request_id=%s]", RequestCorrelationFilter.currentRequestId());
         return ErrorResponseBuilder.build(500, "DATABASE_ERROR", "A database error occurred");
+    }
+
+    static Response mapTransientDbError(Throwable e) {
+        Throwable cause = e;
+        while (cause != null) {
+            if (cause instanceof SQLTransientConnectionException || isAcquisitionTimeout(cause)) {
+                Response busy = ErrorResponseBuilder.build(503, "DB_BUSY", "Database pool is busy; please retry");
+                busy.getHeaders().putSingle("Retry-After", "1");
+                return busy;
+            }
+            if (cause instanceof SQLException sqlEx) {
+                String state = sqlEx.getSQLState();
+                if ("08001".equals(state) || "08003".equals(state) || "08006".equals(state)) {
+                    LOG.warnf("Transient database connection failure (SQLState=%s) [request_id=%s]: %s",
+                            state, RequestCorrelationFilter.currentRequestId(), sqlEx.getMessage());
+                    Response unavailable = ErrorResponseBuilder.build(503, "DB_UNAVAILABLE", "Database connection temporarily unavailable; please retry");
+                    unavailable.getHeaders().putSingle("Retry-After", "1");
+                    return unavailable;
+                }
+            }
+            cause = cause.getCause();
+        }
+        return null;
     }
 
     private static boolean isAcquisitionTimeout(Throwable t) {
