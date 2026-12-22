@@ -203,7 +203,7 @@ sequenceDiagram
   - Only on a cold cache miss (`-1`) does it read rider `capacity` once from Postgres and re-seed Redis.
   - If `active_orders > 0`, reads cached pickup/dropoff coords from `rider:active_coords:{riderId}`, computes dynamic ETA via `EtaCalculator.forOrder(...)`, and publishes to Redis Pub/Sub `track:order:{orderId}`.
 - **Offline detection (`@Scheduled(every = "5s")`)**: Queries `riders:heartbeat` ZSET for scores `<= now - 60s` and calls `EVICT_OFFLINE_RIDER` Lua (re-checks score atomically so a fresh ping never gets clobbered), then batch-updates `online = false` in Postgres.
-- **Batched Postgres flush (`@Scheduled(every = "30s")`)**: `SPOP riders:dirty 200` → reactive pipelined `HGETALL` via Mutiny `Uni.join()` → single PostgreSQL `unnest()` batch update.
+- **Batched Postgres flush (`@Scheduled(every = "30s")`)**: `SPOP riders:dirty 200` → chunked 1-RTT Lua `BATCH_HGETALL` (100 keys/call, 1 Redis connection) → single PostgreSQL `unnest()` batch update.
 
 ### 4.5 Realtime SSE Tracking & Dynamic ETA
 
