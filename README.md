@@ -28,8 +28,9 @@ flowchart LR
 ├── backend/              # Quarkus 4 (Java 25, Mandrel 25 native) API, dispatch worker & SSE gateway
 ├── keepalive-worker/     # Cloudflare Worker (10-min cron pinging /q/health/live)
 ├── frontend/             # SolidJS + Tailwind CSS v4 live dispatch console (GitHub Pages via Actions)
+├── mobile/               # Expo SDK 58 + NativeWind v4 mobile app (1-to-1 replica + Android auto-updater)
 ├── .github/
-│   ├── workflows/        # Unit tests, native Docker build/verify & Docker Hub push
+│   ├── workflows/        # Native Docker CI, GitHub Pages deploy & Android/iOS GitHub Releases
 │   ├── ISSUE_TEMPLATE/   # Bug report, feature request & blank issue option
 │   └── PULL_REQUEST_TEMPLATE.md
 ├── ARCHITECTURE.md       # Detailed system, backend, Redis/DB, CI/CD & frontend architecture
@@ -45,6 +46,8 @@ flowchart LR
 ## Key Links & Docs
 
 - **Live Frontend (GitHub Pages)**: https://push-iao.github.io/project/
+- **Mobile App Downloads (Android APK + iOS IPA / Simulator)**: https://github.com/Push-IAO/project/releases/latest
+- **Mobile App Guide & Self-Update Flow**: [mobile/README.md](./mobile/README.md)
 - **Live API Base URL**: https://tomato-backend-latest.onrender.com
 - **Live Swagger UI**: https://tomato-backend-latest.onrender.com/docs/
 - **Live OpenAPI 3.1 Spec**: https://tomato-backend-latest.onrender.com/q/openapi
@@ -58,6 +61,7 @@ flowchart LR
 - **OpenAPI 3 Spec**: `GET /q/openapi`
 - **Cloudflare Keep-Alive Worker**: [keepalive-worker/README.md](./keepalive-worker/README.md)
 - **CI/CD Native Docker Hub Workflow**: [.github/workflows/ci-native-docker.yml](./.github/workflows/ci-native-docker.yml)
+- **CI/CD Mobile Release Workflow (Android + iOS)**: [.github/workflows/release-mobile.yml](./.github/workflows/release-mobile.yml)
 
 ## Quick Highlights
 
@@ -69,6 +73,7 @@ flowchart LR
 - **AI Support & Ops Delay Classification**: `POST /api/support/ask` (LangChain4j Gemini `@Tool` lookups protected by `AiCallGuard` circuit breaker + concurrency cap + `10s` timeout + deterministic fallback) and `GET /api/support/delays` (`ADMIN`).
 - **Eval Hook**: `POST /api/eval/actors` (enabled via `EVAL_MODE_ENABLED=true`).
 - **Bonus Features**: Route batching (`batch_group_id`), surge-aware assignment (`GET /api/ops/surge`), and atomic Lua Redis rate limiting (`429 RATE_LIMITED`).
+- **Mobile App & In-App Self-Update**: Expo SDK 58 + NativeWind v4 mobile replica in [`mobile/`](./mobile/) with download cards directly on the web console (`#download`). On Android, every CI release triggers a local push notification + in-app **Update Now** popup that streams the new APK with progress, validates signing certificates, and launches the Android package installer in place (`FileProvider` + `REQUEST_INSTALL_PACKAGES`). See [mobile/README.md](./mobile/README.md).
 
 ## Build & Test
 
