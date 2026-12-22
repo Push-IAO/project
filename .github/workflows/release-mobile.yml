@@ -206,7 +206,7 @@ jobs:
   build-ios-ipa:
     name: Build & Release iOS Unsigned IPA (macos-26-intel)
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -337,7 +337,7 @@ jobs:
   build-ios-simulator:
     name: Build & Release iOS Simulator App (macos-26-intel)
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -428,6 +428,7 @@ jobs:
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             build 2>&1 \
             | tee "$RUNNER_TEMP/xcode-sim.log" \
             | grep -E --line-buffered "^(Compile|SwiftCompile|Ld |Link|PhaseScriptExecution|Sign|Touch|▸|\*\*|.*error:|.*fatal error:)" | cut -c1-160
