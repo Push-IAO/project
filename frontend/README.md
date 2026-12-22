@@ -1,28 +1,31 @@
-## Usage
+# Tomato Dispatch — SolidJS Frontend
 
-```bash
-$ npm install # or pnpm install or yarn install
+Live, responsive dispatch & order-tracking console built with **SolidJS 2.0.5**, **Tailwind CSS v4**, **Vite 8**, **TypeScript**, and bundled **Instrument Sans** (`OFL.txt`).
+
+- **Live Site (GitHub Pages)**: https://push-iao.github.io/project/
+- **Live Backend API**: https://tomato-backend-latest.onrender.com
+- **Deployment Workflow**: [../.github/workflows/deploy-frontend.yml](../.github/workflows/deploy-frontend.yml)
+
+## Features
+- **Interactive City Dispatch Grid**: Custom warm parchment vector SVG map showing restaurants, pulsing riders with active/capacity pips, surge zones, and batched 2-order route arcs (`P1 → P2 → D1 → D2`).
+- **Live Order Inspector**: Lifecycle progress rail (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`), browser `EventSource` SSE updates (`?token=<jwt>`), role-gated transitions, and inline **AI Order Support** (`POST /api/support/ask`).
+- **Idempotent Orders (`#/orders`)**: Explicit `Idempotency-Key` generator, **Replay Same Key** verifier, and copy-ready external signed-webhook `curl` snippet (zero secrets stored in browser JS).
+- **Rider Console (`#/rider`)**: `5s` auto-ping stream, keyboard-friendly directional nudge pad, and live `30s` offer expiry countdown inbox with atomic accept/decline.
+- **Ops & Surge (`#/ops`)**: Live geo-cell surge probe (`GET /api/ops/surge`) and filterable delay classification table (`GET /api/support/delays`).
+- **Sample Preview & Eval Sandbox**: Starts immediately with a clearly labeled `Sample preview`, with one-click **Spawn Eval Sandbox** (`POST /api/eval/actors`) or JWT sign-in/register.
+
+## Local Development
+
+```powershell
+cd frontend
+npm install
+npm run dev
 ```
 
-### Learn more on the [Solid Website](https://solidjs.com) and come chat with us on our [Discord](https://discord.com/invite/solidjs)
+## Production Build (GitHub Pages Subpath)
 
-## Available Scripts
-
-In the project directory, you can run:
-
-### `npm run dev`
-
-Runs the app in the development mode.<br>
-Open [http://localhost:5173](http://localhost:5173) to view it in the browser.
-
-### `npm run build`
-
-Builds the app for production to the `dist` folder.<br>
-It correctly bundles Solid in production mode and optimizes the build for the best performance.
-
-The build is minified and the filenames include the hashes.<br>
-Your app is ready to be deployed!
-
-## Deployment
-
-Learn more about deploying your application with the [documentations](https://vite.dev/guide/static-deploy.html)
+```powershell
+$env:VITE_BASE_PATH='/project/'
+$env:VITE_API_BASE_URL='https://tomato-backend-latest.onrender.com'
+npm run build
+```

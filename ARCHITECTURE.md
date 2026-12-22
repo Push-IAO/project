@@ -35,16 +35,17 @@ flowchart LR
 
 ---
 
-## 2. Planned Frontend Architecture (SolidJS on GitHub Pages)
+## 2. Frontend Architecture (SolidJS + Tailwind CSS on GitHub Pages)
 
-A minimal SolidJS + Vite scaffold already exists in [frontend/](./frontend/) using:
+The responsive SolidJS + Tailwind CSS v4 + Vite console lives in [frontend/](./frontend/) and deploys via [deploy-frontend.yml](./.github/workflows/deploy-frontend.yml) to **https://push-iao.github.io/project/**:
 - **`solid-js`** `^2.0.5` & **`@solidjs/web`** `^2.0.5`
+- **`tailwindcss`** + **`@tailwindcss/vite`** (v4 theme tokens + bundled `Instrument Sans` / `OFL.txt`)
 - **`@solidjs/vite-plugin`** `^3.0.1`
 - **`vite`** `^8.4.5` & **`typescript`** `~7.1.2`
 
-### Planned GitHub Actions Deployment Pipeline
+### GitHub Actions Deployment Pipeline
 
-A dedicated workflow (`.github/workflows/deploy-frontend.yml`, not yet created) will deploy `frontend/dist/` to GitHub Pages whenever `frontend/**` changes on `main`:
+[deploy-frontend.yml](./.github/workflows/deploy-frontend.yml) deploys `frontend/dist/` to GitHub Pages whenever `frontend/**` changes on `main`:
 
 ```mermaid
 flowchart LR

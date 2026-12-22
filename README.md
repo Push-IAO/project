@@ -19,7 +19,7 @@ flowchart LR
 .
 ├── backend/              # Quarkus 4 (Java 25, Mandrel 25 native) API, dispatch worker & SSE gateway
 ├── keepalive-worker/     # Cloudflare Worker (10-min cron pinging /q/health/live)
-├── frontend/             # Planned SolidJS + Vite SPA (GitHub Pages via Actions)
+├── frontend/             # SolidJS + Tailwind CSS v4 live dispatch console (GitHub Pages via Actions)
 ├── .github/
 │   ├── workflows/        # Unit tests, native Docker build/verify & Docker Hub push
 │   ├── ISSUE_TEMPLATE/   # Bug report, feature request & blank issue option
@@ -36,6 +36,7 @@ flowchart LR
 
 ## Key Links & Docs
 
+- **Live Frontend (GitHub Pages)**: https://push-iao.github.io/project/
 - **Live API Base URL**: https://tomato-backend-latest.onrender.com
 - **Live Swagger UI**: https://tomato-backend-latest.onrender.com/docs/
 - **Live OpenAPI 3.1 Spec**: https://tomato-backend-latest.onrender.com/q/openapi
