@@ -175,7 +175,7 @@ sequenceDiagram
     ATT->>KV: EVAL RESERVE_RIDER_OFFER (1 RTT atomic check+reserve)
     ATT->>DB: Insert dispatch_offer (PENDING, expires_at = +30s)
     ATT->>KV: SADD rider:pending_offers:{riderId} offerId
-    Note over WRK,KV: 5s scheduler sweeps dispatch:offer_deadlines; expired/declined orders re-enqueue up to 10 attempts, then dispatch:dlq
+    Note over WRK,KV: 5s scheduler sweeps offer deadlines and re-enqueues expired or declined orders (max 10 attempts, then dispatch:dlq)
 ```
 
 - Runs on a **bounded virtual-thread executor** (`DISPATCH_WORKER_CONCURRENCY=4` + `Semaphore`) with clean `ShutdownEvent` draining so Hibernate never closes `EntityManagerFactory` mid-attempt.
