@@ -1,6 +1,13 @@
 import type { JSX } from '@solidjs/web'
 
-export type PillTone = 'neutral' | 'sage' | 'saffron' | 'tomato'
+export type PillTone =
+  | 'neutral'
+  | 'sage'
+  | 'saffron'
+  | 'tomato'
+  | 'dark-sage'
+  | 'dark-saffron'
+  | 'dark-tomato'
 
 interface StatusPillProps {
   tone?: PillTone
@@ -14,6 +21,9 @@ const TONE_CLASSES: Record<PillTone, string> = {
   sage: 'bg-sage-soft text-sage border-sage/25',
   saffron: 'bg-saffron-soft text-saffron border-saffron/30',
   tomato: 'bg-tomato-soft text-tomato border-tomato/25',
+  'dark-sage': 'bg-mint/15 text-mint border-mint/40',
+  'dark-saffron': 'bg-gold/15 text-gold border-gold/40',
+  'dark-tomato': 'bg-vermilion/20 text-[#ff8b78] border-vermilion/45',
 }
 
 const DOT_CLASSES: Record<PillTone, string> = {
@@ -21,6 +31,9 @@ const DOT_CLASSES: Record<PillTone, string> = {
   sage: 'bg-sage',
   saffron: 'bg-saffron',
   tomato: 'bg-tomato',
+  'dark-sage': 'bg-mint',
+  'dark-saffron': 'bg-gold',
+  'dark-tomato': 'bg-vermilion',
 }
 
 export function StatusPill(props: StatusPillProps) {

@@ -79,3 +79,20 @@ export function IconExternal(props: IconProps) {
     </svg>
   )
 }
+
+export function IconSearch(props: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class={props.class ?? 'h-4 w-4'} aria-hidden="true">
+      <circle cx="8.8" cy="8.8" r="5.2" />
+      <path d="m13 13 3.6 3.6" />
+    </svg>
+  )
+}
+
+export function IconArrowRight(props: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class={props.class ?? 'h-4 w-4'} aria-hidden="true">
+      <path d="M4.5 10h11M11 5.5 15.5 10 11 14.5" />
+    </svg>
+  )
+}
