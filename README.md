@@ -1,30 +1,70 @@
-# Tomato
+# Tomato Dispatch API
 
-Real-time food delivery & dispatch system (blank project scaffolds ready for implementation).
+Real-time food delivery order lifecycle, asynchronous dispatch worker, high-frequency rider location ingestion, live SSE tracking with dynamic ETA, signed payment webhooks, route batching, surge-aware assignment, rate limiting, and tool-grounded AI support.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    C["Customer / Restaurant / Rider / Evaluator"] --> API["Quarkus 4 Native API (Render Free, 512 MB)"]
+    API --> PG["Neon PostgreSQL (Pooled)"]
+    API --> KV["Render Key Value / Valkey 8.1 (Singapore, noeviction)"]
+    API --> AI["Gemini API via LangChain4j (AiCallGuard)"]
+    W["Cloudflare Worker Cron (*/10 min)"] -->|"GET /q/health/live"| API
+```
 
 ## Project Structure
 
 ```text
 .
-├── backend/          # Quarkus 4 (Java 25, Mandrel 25 native image) API, dispatch worker, SSE gateway (Render)
-├── keepalive-worker/ # Cloudflare Worker (10-min cron pinging /q/health/live)
-├── frontend/         # SolidJS + Vite frontend (GitHub Pages via GitHub Actions)
-├── .env.example # Shared environment variable template (Neon Postgres, Redis, Webhook, Eval flag)
-└── .gitignore
+├── backend/              # Quarkus 4 (Java 25, Mandrel 25 native) API, dispatch worker & SSE gateway
+├── keepalive-worker/     # Cloudflare Worker (10-min cron pinging /q/health/live)
+├── frontend/             # Optional SolidJS + Vite frontend
+├── .github/
+│   ├── workflows/        # Unit tests, native Docker build/verify & Docker Hub push
+│   ├── ISSUE_TEMPLATE/   # Bug report, feature request & blank issue option
+│   └── PULL_REQUEST_TEMPLATE.md
+├── CODE_OF_CONDUCT.md
+├── CONTRIBUTING.md
+├── LICENSE
+├── SECURITY.md
+└── .env.example
 ```
 
-## Planned Services & Hosting
-- **Backend (`backend/`)**: Quarkus 4 native image built with GraalVM 25, deployed via Docker on Render.
-- **Redis**: Managed **Render Key Value Free** (Valkey 8.1, Singapore, `noeviction`, `REDIS_MAX_POOL_SIZE=12`).
-- **Keep-Alive (`keepalive-worker/`)**: Cloudflare Worker cron (`*/10 * * * *`) pinging `/q/health/live` so idle DB/Redis pools stay quiet.
-- **Database**: PostgreSQL on **Neon** (to be connected via `DATABASE_URL`).
-- **Frontend (`frontend/`)**: SolidJS app deployed to GitHub Pages via GitHub Actions.
+## Key Links & Docs
 
-## Notes
-- For local **GraalVM native builds** on Windows when `JAVA_HOME` points to OpenJDK and `GRAALVM_HOME` points to GraalVM:
-  ```powershell
-  $env:JAVA_HOME = $env:GRAALVM_HOME
-  cd backend
-  .\mvnw.cmd package -Dnative -DskipTests
-  ```
-- OpenAPI docs will be served at `/docs`.
+- **Backend API, SSE protocol & test guide**: [backend/README.md](./backend/README.md)
+- **Swagger UI**: `GET /docs`
+- **OpenAPI 3 Spec**: `GET /q/openapi`
+- **Cloudflare Keep-Alive Worker**: [keepalive-worker/README.md](./keepalive-worker/README.md)
+- **CI/CD Native Docker Hub Workflow**: [.github/workflows/ci-native-docker.yml](./.github/workflows/ci-native-docker.yml)
+
+## Quick Highlights
+
+- **Order API & Idempotency**: `POST /api/orders` (`Idempotency-Key`), `GET /api/orders/{id}`, `POST /api/orders/{id}/status` (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancellation rules).
+- **Async Dispatch Worker**: Driven by Redis Streams (`dispatch:orders`, never inside the HTTP request) on a bounded virtual-thread pool with 30s offer TTL, retry ZSET, DLQ, and expanding radii.
+- **High-Frequency Rider Locations**: `POST /api/riders/{id}/location` (1-RTT Lua `PING_LOCATION` into Redis GEO/HASH/ZSET; 60s silence → offline; batched Postgres `unnest()` flush).
+- **Realtime Tracking (SSE)**: `GET /api/orders/{id}/track` (`Authorization: Bearer <jwt>` or `?token=<jwt>`).
+- **Signed Payment Webhooks**: `POST /api/payments/webhook` with `X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` (default eval secret: `whsec_aiopen_r2_test`).
+- **AI Support & Ops Delay Classification**: `POST /api/support/ask` (LangChain4j Gemini `@Tool` lookups protected by `AiCallGuard` circuit breaker + concurrency cap + `10s` timeout + deterministic fallback) and `GET /api/support/delays` (`ADMIN`).
+- **Eval Hook**: `POST /api/eval/actors` (enabled via `EVAL_MODE_ENABLED=true`).
+- **Bonus Features**: Route batching (`batch_group_id`), surge-aware assignment (`GET /api/ops/surge`), and atomic Lua Redis rate limiting (`429 RATE_LIMITED`).
+
+## Build & Test
+
+```powershell
+cd backend
+.\mvnw.cmd test package -B '-Dmaven.compiler.showDeprecation=true' '-Dmaven.compiler.compilerArgs=-Xlint:unchecked'
+```
+
+See [backend/README.md](./backend/README.md) for live integration tests, race tests, the 200-order/100-rider load simulator, and Docker native builds.
+
+## Community, Security & Content Reporting
+
+- **Code of Conduct**: [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)
+- **Contributing**: [CONTRIBUTING.md](./CONTRIBUTING.md)
+- **License**: [MIT License](./LICENSE)
+- **Security Policy**: [SECURITY.md](./SECURITY.md)
+- **Issue Templates**: [.github/ISSUE_TEMPLATE/](./.github/ISSUE_TEMPLATE/) (blank issues enabled)
+- **Pull Request Template**: [.github/PULL_REQUEST_TEMPLATE.md](./.github/PULL_REQUEST_TEMPLATE.md)
+- **Content Reports**: Repository admins accept content reports privately at [pushpakmjaiswal@gmail.com](mailto:pushpakmjaiswal@gmail.com).

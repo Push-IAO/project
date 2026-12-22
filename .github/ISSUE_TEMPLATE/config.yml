@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Push-IAO/project/blob/main/SECURITY.md
+    about: Please report security issues privately to pushpakmjaiswal@gmail.com instead of opening a public issue.
+  - name: Report abuse or content issues
+    url: mailto:pushpakmjaiswal@gmail.com
+    about: Repository admins accept content reports privately via email.

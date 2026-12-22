@@ -18,8 +18,7 @@ quarkus:
     always-include: true
     path: /docs
   smallrye-openapi:
-    info-title: Tomato Dispatch API
-    info-version: 1.0.0
+    auto-add-security: false
 
   # Native image optimization (fits 512MB Render instances; opt level configurable via NATIVE_OPT_LEVEL)
   native:
