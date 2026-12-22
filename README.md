@@ -19,11 +19,13 @@ flowchart LR
 .
 ├── backend/              # Quarkus 4 (Java 25, Mandrel 25 native) API, dispatch worker & SSE gateway
 ├── keepalive-worker/     # Cloudflare Worker (10-min cron pinging /q/health/live)
-├── frontend/             # Optional SolidJS + Vite frontend
+├── frontend/             # Planned SolidJS + Vite SPA (GitHub Pages via Actions)
 ├── .github/
 │   ├── workflows/        # Unit tests, native Docker build/verify & Docker Hub push
 │   ├── ISSUE_TEMPLATE/   # Bug report, feature request & blank issue option
 │   └── PULL_REQUEST_TEMPLATE.md
+├── ARCHITECTURE.md       # Detailed system, backend, Redis/DB, CI/CD & frontend architecture
+├── BACKEND_DECISIONS.md  # Backend issues/fixes log, benchmarks & unique design decisions
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
 ├── LICENSE
@@ -33,6 +35,8 @@ flowchart LR
 
 ## Key Links & Docs
 
+- **System Architecture & Planned Frontend**: [ARCHITECTURE.md](./ARCHITECTURE.md)
+- **Backend Issues, Fixes & Unique Decisions**: [BACKEND_DECISIONS.md](./BACKEND_DECISIONS.md)
 - **Backend API, SSE protocol & test guide**: [backend/README.md](./backend/README.md)
 - **Swagger UI**: `GET /docs`
 - **OpenAPI 3 Spec**: `GET /q/openapi`

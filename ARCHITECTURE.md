@@ -1,0 +1,379 @@
+# Tomato Dispatch — System Architecture
+
+> Real-time food delivery dispatch platform designed for **50,000 orders/day in one city**, zero double-booking under concurrent dispatch, sub-second rider location ingestion, live SSE tracking with dynamic ETA, signed payment webhooks, tool-grounded AI support, and zero-cost free-tier hosting.
+
+For the chronological log of backend bugs fixed, benchmark progression, and unique engineering trade-offs, see [BACKEND_DECISIONS.md](./BACKEND_DECISIONS.md).
+
+---
+
+## 1. System Overview & Deployment Topology
+
+The system is intentionally split into a **static SolidJS frontend** (planned, hosted on GitHub Pages via GitHub Actions) and a **single deployable Quarkus 4 native backend** running on Render Free (`0.1 vCPU`, `512 MB` RAM), backed by managed serverless PostgreSQL (Neon), managed Valkey 8.1 (Render Key Value Free), Google Gemini via LangChain4j, and a Cloudflare Worker cron keep-alive.
+
+```mermaid
+flowchart LR
+    U["Browser / Mobile Web Clients"] --> FE["SolidJS SPA (GitHub Pages via Actions)"]
+    E["Automated Evaluator / Load Sim"] --> API
+    FE -->|"REST + Bearer JWT / SSE (?token=)"| API["Quarkus 4 Native API (Render Free, 512 MB)"]
+    PSP["Payment Provider"] -->|"POST /api/payments/webhook (HMAC X-Signature)"| API
+    W["Cloudflare Worker Cron (*/10 min)"] -->|"GET /q/health/live"| API
+    API --> PG["Neon PostgreSQL (Pooled PgBouncer)"]
+    API --> KV["Render Key Value / Valkey 8.1 (25 MB, 50 conns, noeviction)"]
+    API --> AI["Google Gemini (gemini-3.1-flash-lite via AiCallGuard)"]
+```
+
+### Infrastructure Footprint (Free Tier)
+
+| Component | Platform & Runtime | Limits / Sizing | Why Chosen |
+| --- | --- | --- | --- |
+| **Backend API & Worker** | Render Web Service, UBI 10 Micro (`227 MB` Mandrel 25 native image) | `0.1 vCPU`, `512 MB` RAM (`-R:MaxHeapSize=256m`, `maxDirectMemory=64m`) | `~1.5s` boot, `~21 MiB` idle, `~73 MiB` post-load — fits comfortably inside `512 MB` |
+| **Primary Database** | Neon PostgreSQL (pooled PgBouncer for runtime; unpooled for Flyway) | Free tier; `DB_POOL_MAX=25`, `DB_POOL_MIN=0`, `DB_POOL_INITIAL=0` | Lazy pool + `start-offline: true` prevents boot failures and keeps idle compute sleeping |
+| **Hot State / Queue / Geo** | Render Key Value Free (`Valkey 8.1.13`, Singapore) | `25 MB` RAM, `50` max connections, `maxmemory_policy: noeviction`, `REDIS_MAX_POOL_SIZE=12` | Unlimited commands (idle background loops alone burn `~8.8M` cmd/mo, exceeding Upstash Free's `500k`/mo cap) |
+| **AI Support** | Google Gemini (`gemini-3.1-flash-lite`) via Quarkus LangChain4j | `GEMINI_TIMEOUT=10s`, `AI_MAX_CONCURRENT=4`, circuit breaker `3` fails / `60s` cooldown | Low-latency tool calling; guarded by `AiCallGuard` with deterministic fallback |
+| **Keep-Alive Cron** | Cloudflare Workers (`keepalive-worker/`) | `*/10 * * * *` cron, `10s` fetch timeout, no retries | Prevents Render Free `15 min` inactivity spin-down; pings `/q/health/live` **only** so Neon stays asleep |
+| **Frontend (Planned)** | GitHub Pages via GitHub Actions (`frontend/`) | Static CDN assets, zero server runtime | Zero cost, HTTPS out of the box, isolated deploys on `frontend/**` changes |
+
+---
+
+## 2. Planned Frontend Architecture (SolidJS on GitHub Pages)
+
+A minimal SolidJS + Vite scaffold already exists in [frontend/](./frontend/) using:
+- **`solid-js`** `^2.0.5` & **`@solidjs/web`** `^2.0.5`
+- **`@solidjs/vite-plugin`** `^3.0.1`
+- **`vite`** `^8.4.5` & **`typescript`** `~7.1.2`
+
+### Planned GitHub Actions Deployment Pipeline
+
+A dedicated workflow (`.github/workflows/deploy-frontend.yml`, not yet created) will deploy `frontend/dist/` to GitHub Pages whenever `frontend/**` changes on `main`:
+
+```mermaid
+flowchart LR
+    P["Push to main (frontend/**)"] --> CO["actions/checkout"]
+    CO --> ND["actions/setup-node (Node LTS)"]
+    ND --> B["npm ci && npm run build (VITE_API_BASE_URL)"]
+    B --> UP["actions/upload-pages-artifact (frontend/dist)"]
+    UP --> DP["actions/deploy-pages"]
+    DP --> GH["https://<user>.github.io/<repo>/"]
+```
+
+### Static Hosting & Browser Integration Design
+
+- **Subpath routing**: Configure Vite `base: '/<repo>/'` (matching the GitHub Pages project URL). Use hash routing (`#/orders/:id`) or copy `index.html` → `404.html` during build so deep links survive refreshes.
+- **Zero secrets in bundle**: Only public build-time config (`VITE_API_BASE_URL=https://<render-service>.onrender.com`) enters `frontend/dist/`. No Gemini keys, webhook secrets, or JWT signing secrets ever live in the frontend.
+- **CORS**: Set `CORS_ORIGINS=https://<user>.github.io` on the Render Web Service (comma-separated with `http://localhost:5173` for local dev).
+- **Authentication & SSE**:
+  - Standard REST calls attach `Authorization: Bearer <jwt>`.
+  - Browser `EventSource` cannot send custom headers, so live order tracking connects to:
+    `GET ${VITE_API_BASE_URL}/api/orders/{id}/track?token=<jwt>`
+  - The backend's pre-auth Vert.x [SseQueryTokenFilter.java](./backend/src/main/java/com/tomato/filter/SseQueryTokenFilter.java) promotes `?token=` to `Authorization: Bearer <jwt>` before SmallRye JWT verification runs.
+- **Cold-start UX**: Because Render Free wakes gently and Neon scales to zero, the frontend handles `503 DB_BUSY` / `503 DB_UNAVAILABLE` responses by honoring `Retry-After: 1` with clear inline status rather than failing silently.
+
+### Planned Role-Based Views
+
+| View / Role | Primary Backend Endpoints Used | Capabilities |
+| --- | --- | --- |
+| **Customer** | `POST /api/orders`, `GET /api/orders/{id}`, `GET /api/orders/{id}/track`, `POST /api/support/ask` | Place idempotent orders, watch rider position & live ETA via SSE, cancel when legal, ask tool-grounded AI support |
+| **Restaurant** | `POST /api/orders/{id}/status` | Accept paid orders (`ACCEPTED`), mark prepared (`READY`) to trigger async dispatch, or cancel |
+| **Rider** | `POST /api/riders/{id}/location`, `GET /api/riders/{id}/offers`, `POST /api/riders/{id}/offers/{offerId}/accept`, `POST /api/riders/{id}/offers/{offerId}/decline` | Stream GPS pings every `5s`, inspect active offers (with batching & surge metadata), accept/decline atomically, mark `PICKED_UP` / `DELIVERED` |
+| **Admin / Ops** | `GET /api/ops/surge`, `GET /api/support/delays` | Live geo-cell surge heatmap and deterministic order delay classifications |
+| **Eval Console** (optional) | `POST /api/eval/actors` | Provision test riders/restaurants/customers near coordinates when `EVAL_MODE_ENABLED=true` |
+
+```mermaid
+sequenceDiagram
+    participant B as SolidJS SPA (GitHub Pages)
+    participant A as Quarkus API (Render)
+    participant R as Valkey (Pub/Sub + GEO)
+    participant P as Neon PostgreSQL
+
+    B->>A: POST /api/auth/login (email, password)
+    A->>P: Verify BCrypt actor credentials
+    A-->>B: 200 OK (HS256 JWT + role)
+    B->>A: GET /api/orders/{id}/track?token=<jwt> (EventSource)
+    A->>R: Subscribe track:order:{id}
+    A-->>B: SSE event: snapshot (status, rider, ETA)
+    Note over R,A: Rider sends 5s GPS ping -> Lua PING_LOCATION -> Pub/Sub
+    R-->>A: OrderTrackingEvent (location, dynamic ETA)
+    A-->>B: SSE event: location (live map + ETA update)
+```
+
+---
+
+## 3. Backend Modular Architecture
+
+The backend ([backend/src/main/java/com/tomato/](./backend/src/main/java/com/tomato/)) follows a strict, conventional layered package layout on **Quarkus 4.0.2.1** (Java 25, compile-time ArC CDI, Hibernate ORM / Panache, Jakarta REST 4, Jackson 3, SmallRye JWT, Flyway):
+
+```mermaid
+flowchart TB
+    F["filter/ (Correlation, SecurityHeaders, SseQueryToken, RateLimit, CurrentActor)"] --> C["controllers/ (7 JAX-RS Resources + OpenAPI 3.1)"]
+    C --> D["dtos/ (8 Immutable Records / API Contracts)"]
+    C --> S["service/ (17 Business, Dispatch, Redis, AI & SSE Services)"]
+    S --> R["repositories/ (9 Panache Repositories w/ Embedded Queries)"]
+    R --> E["entities/ (15 JPA Entities & Enums, UUIDv7 PKs)"]
+    S --> U["utils/ (11 Pure Algorithms: StateMachine, Hmac, ETA, Batching, Surge, UuidV7)"]
+    S --> CFG["config/ (OpenApiConfig, JwtSecurityConfig, RedisKeys, RedisScripts, TomatoConfig)"]
+    C -.-> ADV["advice/ (11 Exception Mappers -> Uniform ApiErrorResponse)"]
+    S -.-> ADV
+```
+
+| Package | Files | Responsibility |
+| --- | ---: | --- |
+| `controllers/` | 7 | `AuthController`, `OrderController`, `RiderController`, `PaymentWebhookController`, `SupportController`, `OpsController`, `EvalController` — thin HTTP layer with Bean Validation & OpenAPI annotations |
+| `dtos/` | 8 | Request/response Java records (`ApiErrorResponse`, `OrderDtos`, `RiderDtos`, `PaymentDtos`, `SupportDtos`, `AuthDtos`, `OpsDtos`, `EvalDtos`) |
+| `entities/` | 15 | JPA entities using application-assigned RFC 9562 `UUIDv7` keys plus domain enums (`OrderStatus`, `PaymentStatus`, `OfferStatus`, `DelayReason`, `Role`) |
+| `repositories/` | 9 | Embedded JPQL/native queries returning narrow projection views so hot paths avoid full-entity hydration and repeated round trips |
+| `service/` | 17 | Order lifecycle, async dispatch queue/worker/attempt, offer acceptance, rider locations, payment webhooks, SSE tracking hub, surge service, AI support (`AiCallGuard`, `OrderSupportTools`, `DelayClassifierService`), `RedisLuaExecutor` |
+| `advice/` | 11 | Consistent `ApiErrorResponse` JSON mapping for validation, Jackson, JWT/auth (`401`/`403`), optimistic locks (`409`), transient DB/pool errors (`503` + `Retry-After: 1`), and fallback (`500`) |
+| `config/` | 6 | `OpenApiConfig` (`extends Application`), `JwtSecurityConfig` (HS256), `RedisKeys` (single registry), `RedisScripts` (6 Lua scripts), `TomatoConfig`, `JacksonConfig` |
+| `filter/` | 5 | `RequestCorrelationFilter` (`request_id`), `SecurityHeadersFilter`, `SseQueryTokenFilter`, `RateLimitFilter`, `CurrentActor` |
+| `utils/` | 11 | Pure, unit-tested helpers: `UuidV7`, `OrderStateMachine`, `OrderAccessPolicy`, `HmacVerifier`, `EtaCalculator`, `RouteBatchingScorer`, `SurgeCalculator`, `ActiveOrderCoords`, `ParseUtils`, `PayloadHasher`, `JsonCodec` |
+
+---
+
+## 4. Core Flows & Algorithms
+
+### 4.1 Order State Machine & Idempotent Creation
+
+```mermaid
+stateDiagram-v2
+    [*] --> PLACED: POST /api/orders (Idempotency-Key)
+    PLACED --> ACCEPTED: Restaurant / Admin (requires payment_status = SUCCEEDED)
+    PLACED --> CANCELLED: Customer / Restaurant / Admin
+    ACCEPTED --> READY: Restaurant / Admin (enqueues dispatch:orders)
+    ACCEPTED --> CANCELLED: Restaurant / Admin
+    READY --> PICKED_UP: Assigned Rider / Admin
+    READY --> CANCELLED: Restaurant / Admin
+    PICKED_UP --> DELIVERED: Assigned Rider / Admin (releases rider slot)
+    DELIVERED --> [*]
+    CANCELLED --> [*]
+```
+
+- **Idempotency (`POST /api/orders`)**: Requires `Idempotency-Key`. Stores `(actor_id, idempotency_key, request_hash, order_id)` in `idempotency_keys` (unique constraint).
+  - Same key + same SHA-256 `request_hash` → replays the original order with header `Idempotency-Replayed: true`.
+  - Same key + different payload hash → rejects with `409 IDEMPOTENCY_KEY_REUSED`.
+- **Payment gate**: Transitioning `PLACED → ACCEPTED` is rejected unless `payment_status = SUCCEEDED` (set exclusively via verified HMAC webhook).
+
+### 4.2 Async Dispatch Worker (Never Inside HTTP Request)
+
+```mermaid
+sequenceDiagram
+    participant REST as Restaurant
+    participant ORD as OrderService
+    participant STR as Redis Stream (dispatch:orders)
+    participant WRK as DispatchWorkerService (Virtual Threads)
+    participant ATT as DispatchAttemptService
+    participant KV as Valkey (GEO + Lua)
+    participant DB as PostgreSQL
+
+    REST->>ORD: POST /api/orders/{id}/status (READY)
+    ORD->>DB: Update status = READY + history row
+    ORD->>STR: XADD dispatch:orders (order_id, attempt=1)
+    ORD-->>REST: 200 OK (returns immediately)
+    STR->>WRK: XREADGROUP BLOCK 1s (bounded by Semaphore)
+    WRK->>ATT: dispatchOrder (outside long DB lock)
+    ATT->>KV: GEOSEARCH riders:geo (radii: 3, 6, 10, 20 km)
+    ATT->>ATT: Score distance + RouteBatchingScorer + SurgeCalculator
+    ATT->>KV: EVAL RESERVE_RIDER_OFFER (1 RTT atomic check+reserve)
+    ATT->>DB: Insert dispatch_offer (PENDING, expires_at = +30s)
+    ATT->>KV: SADD rider:pending_offers:{riderId} offerId
+    Note over WRK,KV: 5s scheduler sweeps dispatch:offer_deadlines; expired/declined orders re-enqueue up to 10 attempts, then dispatch:dlq
+```
+
+- Runs on a **bounded virtual-thread executor** (`DISPATCH_WORKER_CONCURRENCY=4` + `Semaphore`) with clean `ShutdownEvent` draining so Hibernate never closes `EntityManagerFactory` mid-attempt.
+- Offers expire after `30s` (`DISPATCH_OFFER_TTL_SECONDS=30`). Unaccepted/declined orders re-enter `dispatch:retry_queue` (ZSET) and then `dispatch:orders`, expanding across `3, 6, 10, 20 km` up to `DISPATCH_MAX_ATTEMPTS=10` before landing in `dispatch:dlq`.
+
+### 4.3 Five-Layer Double-Booking & Over-Capacity Defense
+
+1. **Redis atomic reservation** (`RESERVE_RIDER_OFFER` Lua): Refuses if `dispatch:assigned:{orderId}` exists, rider was already tried, rider is offline/stale (`>= 60s`), or `active_orders >= capacity`.
+2. **Strict `orders`-first lock ordering**: [OfferService.acceptOffer](./backend/src/main/java/com/tomato/service/OfferService.java) always locks/updates the single `orders` row *before* touching `riders`, serializing competing riders and eliminating AB/BA deadlocks.
+3. **Atomic conditional SQL updates**:
+   - `orders`: assigns rider only if `rider_id IS NULL AND status = 'READY'`.
+   - `riders`: increments `active_orders` only if `active_orders < capacity` (also enforced by DB `CHECK (active_orders >= 0 AND active_orders <= capacity)`).
+4. **PostgreSQL partial unique indexes**:
+   - `uq_dispatch_offer_accepted_order` on `dispatch_offers (order_id) WHERE status = 'ACCEPTED'` — mathematically prevents two accepted riders for one order.
+   - `uq_dispatch_offer_pending_pair` on `dispatch_offers (order_id, rider_id) WHERE status = 'PENDING'`.
+5. **Post-commit Redis sync** (`COMMIT_OFFER_ACCEPT` Lua): Marks `dispatch:assigned:{orderId}`, increments `active_orders`, removes deadline entry, clears `rider:pending_offers` for the winner and cancelled siblings, and caches active order coords for zero-DB ping tracking.
+
+### 4.4 High-Frequency Rider Location Ingestion
+
+- `POST /api/riders/{id}/location` (expected every `5s` per rider):
+  - **Normal hot path = 1 Redis RTT, 0 Postgres queries**: Executes `PING_LOCATION` Lua (atomically writes `riders:geo`, `riders:heartbeat`, `rider:meta:{id}`, and `riders:dirty`).
+  - Only on a cold cache miss (`-1`) does it read rider `capacity` once from Postgres and re-seed Redis.
+  - If `active_orders > 0`, reads cached pickup/dropoff coords from `rider:active_coords:{riderId}`, computes dynamic ETA via `EtaCalculator.forOrder(...)`, and publishes to Redis Pub/Sub `track:order:{orderId}`.
+- **Offline detection (`@Scheduled(every = "5s")`)**: Queries `riders:heartbeat` ZSET for scores `<= now - 60s` and calls `EVICT_OFFLINE_RIDER` Lua (re-checks score atomically so a fresh ping never gets clobbered), then batch-updates `online = false` in Postgres.
+- **Batched Postgres flush (`@Scheduled(every = "30s")`)**: `SPOP riders:dirty 200` → reactive pipelined `HGETALL` via Mutiny `Uni.join()` → single PostgreSQL `unnest()` batch update.
+
+### 4.5 Realtime SSE Tracking & Dynamic ETA
+
+- `GET /api/orders/{id}/track` streams `text/event-stream` (explicitly excluded from HTTP gzip compression in `application.yml` so events flush unbuffered).
+- Supports both `Authorization: Bearer <jwt>` and `?token=<jwt>` (for browser `EventSource`).
+- On connect, sends an initial `snapshot` event hydrated from DB + live Redis rider metadata, then subscribes to `track:order:{id}` via [TrackingHubService.java](./backend/src/main/java/com/tomato/service/TrackingHubService.java) (single shared Redis Pub/Sub fan-out to local `SseEventSink`s).
+- `EtaCalculator.forOrder(...)` applies Haversine distance × `ETA_ROAD_FACTOR=1.35` ÷ `ETA_AVG_SPEED_KMH=25.0`, covering rider→pickup→dropoff before pickup and rider→dropoff after pickup.
+
+### 4.6 Signed Payment Webhooks
+
+- `POST /api/payments/webhook` reads raw `byte[]` (never re-serialized JSON) so HMAC-SHA256 matches the exact signed bytes.
+- Verifies `X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` in constant time and enforces `PAYMENT_WEBHOOK_MAX_SKEW_SECONDS=300` against replay attacks.
+- Executes in a **single transaction** (`@Transactional(dontRollbackOn = ApiException.class)`) so audit rows in `payment_events` (unique `event_id`) commit atomically even when throwing `400`/`404`/`409` — zero nested `REQUIRES_NEW` connection holds.
+
+### 4.7 Tool-Grounded AI Support & Ops Delay Classification
+
+- `POST /api/support/ask` calls [OrderSupportAiService.java](./backend/src/main/java/com/tomato/service/OrderSupportAiService.java) with an **intentionally compact 3-line `@SystemMessage`** so small/fast models (`gemini-3.1-flash-lite`) reliably invoke `@Tool` methods (`OrderSupportTools`) and never hallucinate status, location, ETA, or delay reason.
+- Protected by zero-dependency [AiCallGuard.java](./backend/src/main/java/com/tomato/service/AiCallGuard.java):
+  - Fast-skips immediately when `AI_ENABLED=false` or `GEMINI_API_KEY` is blank.
+  - Non-blocking `Semaphore` cap (`AI_MAX_CONCURRENT=4`).
+  - Circuit breaker opens after `AI_FAILURE_THRESHOLD=3` consecutive failures (or immediately on `429` / `RESOURCE_EXHAUSTED` / quota errors), pausing `AI_COOLDOWN_SECONDS=60` before admitting **1 half-open probe**.
+  - Falls back cleanly to a deterministic, DB-grounded response (exact same JSON shape) on timeout (`10s`), saturation, or open breaker.
+- [DelayClassifierService.java](./backend/src/main/java/com/tomato/service/DelayClassifierService.java) classifies delays deterministically from timestamps, offer counts, and rider freshness for `GET /api/support/delays` (`ADMIN`).
+
+### 4.8 Bonus Features
+
+- **Route Batching (`RouteBatchingScorer`, O(1))**: When a rider already carries 1 active order (and `capacity >= 2`), compares both stop orderings (`P1→P2→D1→D2` vs `P1→P2→D2→D1`) against pickup detour (`<= 1.5 km`), dropoff detour (`<= 3.0 km`) or bearing cosine (`>= 0.35`), and added time (`<= 8 min`). Stores shared `batch_group_id` on `orders` and `dispatch_offers`.
+- **Surge-Aware Assignment (`SurgeCalculator`, O(1))**: Quantizes demand into `0.025°` geo-cells (`surge:demand:{cell}`), computes multiplier tiers (`1.0x`, `1.25x`, `1.5x`, `2.0x`), and under surge (`>= 1.25x`) grants compatible batched riders a scoring discount (`batchBoostFactor=0.6`) so the fleet doubles effective throughput.
+- **Rate Limiting (`RateLimitFilter`)**: Atomic 1-RTT Lua fixed-window limiter (`rl:{bucket}:{subject}`) returning `429 RATE_LIMITED` with `Retry-After`. Defaults per `60s`: `auth=20`, `orders=30`, `location=30`, `support=10`, `default=120`.
+
+---
+
+## 5. Data Model & Redis Workload
+
+### 5.1 PostgreSQL Schema (`V1` + `V2` Flyway Migrations)
+
+All primary keys are application-assigned **monotonic RFC 9562 `UUIDv7`**, enabling Hibernate JDBC insert batching (`statement-batch-size: 50`, `reWriteBatchedInserts=true`) and preventing random B-tree index page splits.
+
+```mermaid
+erDiagram
+    actors ||--o| restaurants : "is"
+    actors ||--o| riders : "is"
+    actors ||--o{ orders : "places (customer_id)"
+    restaurants ||--o{ orders : "fulfills"
+    riders ||--o{ orders : "delivers (nullable)"
+    orders ||--o{ order_items : "contains"
+    orders ||--o{ order_status_history : "logs"
+    orders ||--o{ dispatch_offers : "offered via"
+    riders ||--o{ dispatch_offers : "receives"
+    orders ||--o{ idempotency_keys : "created by"
+    orders ||--o{ payment_events : "paid by"
+    orders ||--o| delay_classifications : "classified as"
+
+    actors {
+        uuid id PK
+        varchar email UK
+        varchar role
+    }
+    riders {
+        uuid id PK
+        int capacity
+        int active_orders
+        boolean online
+        bigint version
+    }
+    orders {
+        uuid id PK
+        varchar status
+        varchar payment_status
+        numeric total
+        uuid batch_group_id
+        numeric surge_multiplier
+        bigint version
+    }
+    dispatch_offers {
+        uuid id PK
+        uuid order_id FK
+        uuid rider_id FK
+        varchar status
+        timestamptz expires_at
+        uuid batch_group_id
+        double route_detour_km
+        numeric surge_multiplier
+    }
+    payment_events {
+        uuid id PK
+        varchar event_id UK
+        varchar status
+    }
+    idempotency_keys {
+        uuid id PK
+        uuid actor_id
+        varchar idempotency_key
+        char request_hash
+    }
+```
+
+### 5.2 Complete Redis (Valkey 8.1) Workload Registry
+
+Registry source of truth: [RedisKeys.java](./backend/src/main/java/com/tomato/config/RedisKeys.java).
+
+| Key / Pattern | Data Structure | Complexity | TTL | Workload Purpose |
+| --- | --- | --- | --- | --- |
+| `riders:geo` | Sorted Set (GEO) | `O(log N)` add / `GEOSEARCH` | Persistent (evicted on 60s silence) | Live online rider coordinates for nearest-rider dispatch |
+| `riders:heartbeat` | Sorted Set | `O(log N)` | Persistent (evicted on 60s silence) | Last ping epoch ms for `5s` offline sweep |
+| `riders:dirty` | Set | `O(1)` `SADD` / `SPOP` | Cleared every `30s` | Dirty rider IDs queued for batched Postgres `unnest()` flush |
+| `rider:meta:{id}` | Hash | `O(1)` | `24h` | Live `lat`, `lng`, `last_seen_ms`, `heading`, `speed_kmh`, `online`, `capacity`, `active_orders` |
+| `rider:active_orders:{id}` | Set | `O(1)` | `6h` | Active order IDs assigned to a rider |
+| `rider:active_coords:{id}` | Hash | `O(1)` | `24h` | Encoded `status\|pLat\|pLng\|dLat\|dLng` for zero-DB ping ETA & batching |
+| `rider:pending_offers:{id}` | Set | `O(1)` `SCARD` | Offer lifecycle | Zero-DB fast path for `GET /api/riders/{id}/offers` |
+| `dispatch:orders` | Stream | `O(1)` `XADD` / `XREADGROUP` | Trimmed by consumer group | Primary async dispatch queue |
+| `dispatch:dlq` | Stream | `O(1)` | Persistent | Orders exhausting `DISPATCH_MAX_ATTEMPTS` |
+| `dispatch:offer_deadlines` | Sorted Set | `O(log N)` | Removed on accept/decline/expire | `offerId:orderId:riderId` scored by `expires_at` ms |
+| `dispatch:retry_queue` | Sorted Set | `O(log N)` | Removed when promoted | Delayed retries back onto `dispatch:orders` |
+| `dispatch:offer:{offerId}` | String | `O(1)` | `30s` | Fast existence lock for active offer |
+| `dispatch:tried:{orderId}` | Set | `O(1)` | Order lifecycle | Riders already offered this order |
+| `dispatch:assigned:{orderId}` | String | `O(1)` | `6h` | Fast guard preventing re-dispatch after assignment |
+| `idem:order:{actorId}:{key}` | String | `O(1)` | Short cache | Optional fast idempotency lookup |
+| `track:order:{orderId}` | Pub/Sub | `O(subscribers)` | Ephemeral | Live status & location fan-out to SSE clients |
+| `surge:demand:{cellKey}` | Set / Counter | `O(1)` | `300s` window | Demand-side geo-cell tracking for surge multipliers |
+| `rl:{bucket}:{subject}` | String counter | `O(1)` | `60s` window | Fixed-window rate limiter counters |
+
+### 5.3 Server-Side Atomic Lua Scripts
+
+Registry source of truth: [RedisScripts.java](./backend/src/main/java/com/tomato/config/RedisScripts.java). Every script runs in **1 network round trip** with zero TOCTOU race windows:
+
+1. `PING_LOCATION` — Writes GEO, heartbeat ZSET, dirty SET, and metadata HASH atomically; returns `-1` on cold miss only.
+2. `RESERVE_RIDER_OFFER` — Checks unassigned + untried + online + fresh + `< capacity`, then records tried/deadline/offer lock atomically.
+3. `COMMIT_OFFER_ACCEPT` — Sets `dispatch:assigned`, increments `active_orders`, clears deadline/offer lock, adds to `rider:active_orders`.
+4. `RELEASE_RIDER_SLOT` — Removes order from `rider:active_orders` and `rider:active_coords`, safely decrements `active_orders` (never below `0`).
+5. `EVICT_OFFLINE_RIDER` — Removes rider from GEO & heartbeat only if heartbeat score is still `<= cutoffMs` (prevents racing with a fresh ping).
+6. `RATE_LIMIT_CHECK` — Atomic `INCR` + `EXPIRE` + `TTL` self-healing counter.
+
+---
+
+## 6. Build, CI/CD, Security & Sizing
+
+- **Native Docker Build ([backend/Dockerfile](./backend/Dockerfile))**:
+  - Multi-stage build on `ubi10-quarkus-mandrel-builder-image:jdk-25` → `ubi10-quarkus-micro-image:2.0` (`227 MB` final image, non-root UID `1001`).
+  - Build flags: `-O2` (configurable via `NATIVE_OPT_LEVEL`), `-R:MaxHeapSize=256m`, `-R:MinHeapSize=64m`, `--initialize-at-run-time=com.tomato.utils.UuidV7`, `-Dio.netty.maxDirectMemory=67108864`.
+- **Backend CI/CD ([ci-native-docker.yml](./.github/workflows/ci-native-docker.yml))**:
+  - Job 1: `Unit Tests (JDK 25)` — runs `50` unit tests on every push/PR touching `backend/**`.
+  - Job 2: `Build, Verify & Push Native Image` (`timeout-minutes: 25`) — BuildKit `.m2` cache mount, `NATIVE_BUILD_XMX=8g`, GHA cache `mode=min`, starts an ephemeral `redis:8-alpine` + `512 MB` native container verifying `/q/health/live`, `/q/health/ready` (`PONG`), `/q/openapi`, `/docs/`, `401` JSON reflection, memory usage, and clean SIGTERM logs before pushing to Docker Hub (`:latest` and `:<short-sha>`).
+- **Connection Pool Safety on Render Key Value Free (`50` max connections)**:
+  - `REDIS_MAX_POOL_SIZE=12` (with `2` Pub/Sub/overhead connections) → during zero-downtime rolling deploys, `2 × (12 + 2) = 28 << 50`.
+- **Security Controls**:
+  - HS256 JWT (`smallrye-jwt`) with BCrypt password hashing (`BcryptUtil`) and role checks (`@RolesAllowed`).
+  - Constant-time HMAC-SHA256 webhook verification with `300s` replay window.
+  - `SecurityHeadersFilter`, `RequestCorrelationFilter` (`X-Request-Id`), uniform `ApiErrorResponse` (never leaks stack traces).
+  - OpenAPI 3.1 generated via `OpenApiConfig extends Application` (`GET /q/openapi`, Swagger UI at `GET /docs/`).
+
+---
+
+## 7. Architectural Decision Matrix
+
+| Decision | Chosen Approach | Alternative Rejected | Why Chosen |
+| --- | --- | --- | --- |
+| **Deployment unit** | Single modular Quarkus 4 native binary | Multi-microservice fleet | Simpler ops, zero internal RPC latency, fits free tier easily |
+| **Runtime** | Mandrel 25 native on UBI 10 Micro | Standard JVM container | `227 MB` image, `1.5s` boot, `~21 MiB` idle vs `200–350+ MiB` JVM baseline |
+| **Realtime transport** | SSE (`text/event-stream`) + Redis Pub/Sub | WebSocket | One-way tracking fits SSE natively, auto-reconnects in `EventSource`, works cleanly through HTTP proxies |
+| **Queue** | Redis Streams (`dispatch:orders`) + Retry ZSET + DLQ | RabbitMQ / Kafka / in-memory queue | Zero extra infrastructure (shares Valkey), durable consumer groups, survives restarts |
+| **Redis host** | Render Key Value Free (`Valkey 8.1.13`) | Upstash Free (`500k` cmd/mo) | Unlimited commands; avoids hitting monthly cap from idle `XREADGROUP`/sweeper loops (`~8.8M`/mo) |
+| **Primary keys** | Application-assigned `UUIDv7` | DB `BIGSERIAL` / `IDENTITY` / random `UUIDv4` | Unlocks Hibernate JDBC insert batching and keeps B-tree inserts sequential |
+| **Double-booking lock** | Redis Lua + `orders`-first SQL lock + partial unique index | Distributed Redlock only | Survives Redis restarts; database invariants remain absolute truth |
+| **AI resilience** | Zero-dependency `AiCallGuard` + deterministic fallback | Heavy resilience framework / unguarded LLM calls | Zero native-image bloat, fast `10s` timeout, protects quota on `429` |
+| **Keep-alive** | Cloudflare Worker `*/10` min → `/q/health/live` | Pinging `/q/health/ready` | Keeps Render awake without waking Neon or opening idle Redis connections |
+| **Frontend hosting (planned)** | SolidJS static SPA on GitHub Pages | SSR Node server on Render | Free, fast global CDN, independent deploy lifecycle |
+
+---
+
+## 8. Path Beyond Free Tier (50k+ Orders/Day Scale-Up)
+
+1. **Multi-replica backend**: Already stateless — Redis Pub/Sub fans SSE events across pods, Redis Streams load-balance dispatch workers across consumer names, and Postgres partial unique indexes enforce correctness globally.
+2. **Database & Valkey tiers**: Move Neon to always-on compute with read replicas for ops analytics, and upgrade Valkey memory/connection limits with AOF/RDB persistence enabled.
+3. **Rate limiting & eval**: Keep `EVAL_MODE_ENABLED=false` outside automated grading; raise `RATE_LIMIT_ORDERS` or shard evaluator runs across multiple customer actors.
+4. **Observability**: Add OpenTelemetry tracing/Prometheus metrics scraped from Quarkus Micrometer and alert on `dispatch:dlq` depth and `AiCallGuard` open-breaker events.

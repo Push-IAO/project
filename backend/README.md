@@ -2,6 +2,8 @@
 
 Real-time food delivery & dispatch backend built with **Quarkus 4.0.2.1 (Java 25, Mandrel 25 native)**, **Neon PostgreSQL** (Flyway + Panache), **Render Key Value (Valkey 8.1 / Redis-compatible)**, and **Quarkus LangChain4j (Gemini)**.
 
+> See [ARCHITECTURE.md](../ARCHITECTURE.md) for full system/data/Redis/CI diagrams and planned SolidJS hosting, and [BACKEND_DECISIONS.md](../BACKEND_DECISIONS.md) for every issue fixed, benchmark progression, and unique backend design choice.
+
 ## Module Layout
 
 ```text
