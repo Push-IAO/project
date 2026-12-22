@@ -11,3 +11,15 @@ HEALTH_URL = "https://tomato-backend-latest.onrender.com/q/health/live"
 # Judging / eval window pre-warm: uncomment READY_URL below to keep Neon warm (avoids 1-3s first-request cold start).
 # Comment it back out after judging to save Neon free-tier CU-hours.
 # READY_URL = "https://tomato-backend-latest.onrender.com/q/health/ready"
+
+[observability]
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = false
+head_sampling_rate = 1
+persist = true
