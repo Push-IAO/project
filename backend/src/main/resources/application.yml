@@ -21,11 +21,11 @@ quarkus:
     info-title: Tomato Dispatch API
     info-version: 1.0.0
 
-  # Native image optimization (fits 512MB Render instances)
+  # Native image optimization (fits 512MB Render instances; opt level configurable via NATIVE_OPT_LEVEL)
   native:
     march: ${NATIVE_MARCH:compatibility}
     additional-build-args:
-      - -O3
+      - ${NATIVE_OPT_LEVEL:-O2}
       - -R:MaxHeapSize=256m
       - -R:MinHeapSize=64m
       - --initialize-at-run-time=com.tomato.utils.UuidV7

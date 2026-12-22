@@ -13,8 +13,10 @@ import com.tomato.entities.PaymentStatus;
 import com.tomato.repositories.OrderRepository;
 import com.tomato.repositories.RiderRepository;
 import com.tomato.repositories.RiderRepository.RiderLocationSnapshot;
+import com.tomato.utils.ActiveOrderCoords;
 import com.tomato.utils.EtaCalculator;
 import com.tomato.utils.EtaCalculator.EtaEstimate;
+import com.tomato.utils.ParseUtils;
 import io.quarkus.redis.datasource.ReactiveRedisDataSource;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.sortedset.ScoreRange;
@@ -120,17 +122,17 @@ public class RiderLocationService {
         if (map == null || map.isEmpty() || !map.containsKey("lat") || !map.containsKey("lng")) {
             return Optional.empty();
         }
-        long lastSeenMs = parseLong(map.get("last_seen_ms"), 0L);
+        long lastSeenMs = ParseUtils.parseLong(map.get("last_seen_ms"), 0L);
         long cutoffMs = System.currentTimeMillis() - (config.dispatch().riderOfflineSeconds() * 1000L);
         boolean online = "1".equals(map.get("online")) && lastSeenMs >= cutoffMs;
         return Optional.of(new LiveRiderMeta(
                 riderId,
-                parseDouble(map.get("lat"), 0.0),
-                parseDouble(map.get("lng"), 0.0),
+                ParseUtils.parseDouble(map.get("lat"), 0.0),
+                ParseUtils.parseDouble(map.get("lng"), 0.0),
                 lastSeenMs,
                 online,
-                (int) parseLong(map.get("capacity"), 0L),
-                (int) parseLong(map.get("active_orders"), 0L)
+                (int) ParseUtils.parseLong(map.get("capacity"), 0L),
+                (int) ParseUtils.parseLong(map.get("active_orders"), 0L)
         ));
     }
 
@@ -139,8 +141,8 @@ public class RiderLocationService {
             double pickupLat, double pickupLng, double dropoffLat, double dropoffLng
     ) {
         String key = RedisKeys.riderActiveCoords(riderId);
-        String encoded = status.name() + "|" + pickupLat + "|" + pickupLng + "|" + dropoffLat + "|" + dropoffLng;
-        redis.hash(String.class).hset(key, orderId.toString(), encoded);
+        redis.hash(String.class).hset(key, orderId.toString(),
+                ActiveOrderCoords.encode(status, pickupLat, pickupLng, dropoffLat, dropoffLng));
         redis.key(String.class).expire(key, META_TTL_SECONDS);
     }
 
@@ -221,11 +223,11 @@ public class RiderLocationService {
         for (int i = 0; i < riderIds.size(); i++) {
             Map<String, String> meta = metas.get(i);
             if (meta != null && meta.containsKey("lat") && meta.containsKey("lng")) {
-                long lastSeenMs = parseLong(meta.get("last_seen_ms"), System.currentTimeMillis());
+                long lastSeenMs = ParseUtils.parseLong(meta.get("last_seen_ms"), System.currentTimeMillis());
                 snapshots.add(new RiderLocationSnapshot(
                         riderIds.get(i),
-                        parseDouble(meta.get("lat"), 0.0),
-                        parseDouble(meta.get("lng"), 0.0),
+                        ParseUtils.parseDouble(meta.get("lat"), 0.0),
+                        ParseUtils.parseDouble(meta.get("lng"), 0.0),
                         Instant.ofEpochMilli(lastSeenMs)
                 ));
             }
@@ -244,18 +246,15 @@ public class RiderLocationService {
 
         if (cached != null && !cached.isEmpty()) {
             for (Map.Entry<String, String> entry : cached.entrySet()) {
-                String[] parts = entry.getValue().split("\\|");
-                if (parts.length != 5) {
+                Optional<ActiveOrderCoords> decoded = ActiveOrderCoords.decode(entry.getValue());
+                if (decoded.isEmpty()) {
                     continue;
                 }
                 try {
                     UUID orderId = UUID.fromString(entry.getKey());
-                    OrderStatus status = OrderStatus.valueOf(parts[0]);
-                    double pLat = Double.parseDouble(parts[1]);
-                    double pLng = Double.parseDouble(parts[2]);
-                    double dLat = Double.parseDouble(parts[3]);
-                    double dLng = Double.parseDouble(parts[4]);
-                    emitLocationEvent(orderId, status, PaymentStatus.SUCCEEDED, riderId, lat, lng, pLat, pLng, dLat, dLng, speed, factor, now);
+                    ActiveOrderCoords c = decoded.get();
+                    emitLocationEvent(orderId, c.status(), PaymentStatus.SUCCEEDED, riderId, lat, lng,
+                            c.pickupLat(), c.pickupLng(), c.dropoffLat(), c.dropoffLng(), speed, factor, now);
                 } catch (IllegalArgumentException ignored) {
                 }
             }
@@ -285,27 +284,5 @@ public class RiderLocationService {
                 "location", orderId, status, paymentStatus, riderId,
                 lat, lng, true, eta.etaSeconds(), eta.etaAt(), now
         ));
-    }
-
-    private static double parseDouble(String raw, double fallback) {
-        if (raw == null) {
-            return fallback;
-        }
-        try {
-            return Double.parseDouble(raw);
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
-    }
-
-    private static long parseLong(String raw, long fallback) {
-        if (raw == null) {
-            return fallback;
-        }
-        try {
-            return Long.parseLong(raw);
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
     }
 }

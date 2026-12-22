@@ -43,12 +43,4 @@ public class PaymentEventRepository implements PanacheRepositoryBase<PaymentEven
                 .execute();
         return inserted == 1;
     }
-
-    public int updateStatusByEventId(String eventId, String status) {
-        return getEntityManager()
-                .createStatement("UPDATE PaymentEventEntity p SET p.status = :status WHERE p.eventId = :eventId")
-                .setParameter("status", status)
-                .setParameter("eventId", eventId)
-                .execute();
-    }
 }

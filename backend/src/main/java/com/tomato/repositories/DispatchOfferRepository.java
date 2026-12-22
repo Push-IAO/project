@@ -139,29 +139,6 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .toList();
     }
 
-    public int cancelOtherPendingOffers(UUID orderId, UUID acceptedOfferId, Instant now) {
-        return getEntityManager().createNativeStatement("""
-                        UPDATE dispatch_offers
-                        SET status = 'CANCELLED', responded_at = :now
-                        WHERE order_id = :orderId AND id <> :acceptedOfferId AND status = 'PENDING'
-                        """)
-                .setParameter("orderId", orderId)
-                .setParameter("acceptedOfferId", acceptedOfferId)
-                .setParameter("now", Timestamp.from(now))
-                .execute();
-    }
-
-    public int cancelAllPendingOffersForOrder(UUID orderId, Instant now) {
-        return getEntityManager().createNativeStatement("""
-                        UPDATE dispatch_offers
-                        SET status = 'CANCELLED', responded_at = :now
-                        WHERE order_id = :orderId AND status = 'PENDING'
-                        """)
-                .setParameter("orderId", orderId)
-                .setParameter("now", Timestamp.from(now))
-                .execute();
-    }
-
     // Batch expire timed-out offers in one UPDATE statement.
     public int batchExpireOffers(Collection<UUID> offerIds, Instant now) {
         if (offerIds == null || offerIds.isEmpty()) {

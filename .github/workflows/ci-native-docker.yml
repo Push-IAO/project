@@ -47,6 +47,7 @@ jobs:
     needs: test
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       LOCAL_IMAGE: tomato-backend:ci-verify
       REDIS_CONTAINER: ci-redis
@@ -67,8 +68,11 @@ jobs:
           load: true
           push: false
           tags: ${{ env.LOCAL_IMAGE }}
+          build-args: |
+            NATIVE_BUILD_XMX=8g
+            NATIVE_OPT_LEVEL=-O2
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=min
 
       - name: Verify native image in 512 MB container with Redis 8
         shell: bash

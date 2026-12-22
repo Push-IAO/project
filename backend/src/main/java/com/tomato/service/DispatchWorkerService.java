@@ -3,6 +3,7 @@ package com.tomato.service;
 import com.tomato.config.RedisKeys;
 import com.tomato.config.TomatoConfig;
 import com.tomato.repositories.DispatchOfferRepository;
+import com.tomato.utils.ParseUtils;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.sortedset.ScoreRange;
 import io.quarkus.redis.datasource.stream.StreamMessage;
@@ -134,7 +135,7 @@ public class DispatchWorkerService {
         }
         Map<String, String> payload = msg.payload();
         String rawOrderId = payload.get("order_id");
-        int attempt = parseInt(payload.get("attempt"), 1);
+        int attempt = ParseUtils.parseInt(payload.get("attempt"), 1);
 
         if (rawOrderId == null) {
             ack(msg.id());
@@ -297,17 +298,6 @@ public class DispatchWorkerService {
             exec.awaitTermination(seconds, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        }
-    }
-
-    private static int parseInt(String raw, int fallback) {
-        if (raw == null) {
-            return fallback;
-        }
-        try {
-            return Integer.parseInt(raw);
-        } catch (NumberFormatException e) {
-            return fallback;
         }
     }
 

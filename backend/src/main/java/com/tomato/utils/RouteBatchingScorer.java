@@ -40,11 +40,12 @@ public final class RouteBatchingScorer {
         );
 
         // Compare both stop orderings (P1->P2->D1->D2 vs P1->P2->D2->D1) from rider's current position.
-        double optA = EtaCalculator.haversineKm(riderLat, riderLng, active.pickupLat(), active.pickupLng())
+        double riderToActivePickupKm = EtaCalculator.haversineKm(riderLat, riderLng, active.pickupLat(), active.pickupLng());
+        double optA = riderToActivePickupKm
                 + pickupGapKm
                 + EtaCalculator.haversineKm(candidate.pickupLat(), candidate.pickupLng(), active.dropoffLat(), active.dropoffLng())
                 + dropoffGapKm;
-        double optB = EtaCalculator.haversineKm(riderLat, riderLng, active.pickupLat(), active.pickupLng())
+        double optB = riderToActivePickupKm
                 + pickupGapKm
                 + EtaCalculator.haversineKm(candidate.pickupLat(), candidate.pickupLng(), candidate.dropoffLat(), candidate.dropoffLng())
                 + dropoffGapKm;
@@ -54,7 +55,7 @@ public final class RouteBatchingScorer {
         String stopSeq = orderBFirst ? "P1->P2->D2->D1" : "P1->P2->D1->D2";
 
         // Added detour relative to completing active order directly from rider's current position.
-        double soloActiveKm = (EtaCalculator.haversineKm(riderLat, riderLng, active.pickupLat(), active.pickupLng())
+        double soloActiveKm = (riderToActivePickupKm
                 + EtaCalculator.haversineKm(active.pickupLat(), active.pickupLng(), active.dropoffLat(), active.dropoffLng())) * roadFactor;
         double detourKm = round2(Math.max(0.0, bestBatchedKm - soloActiveKm));
         double detourMin = avgSpeedKmh > 0.0 ? round2((detourKm / avgSpeedKmh) * 60.0) : 0.0;
