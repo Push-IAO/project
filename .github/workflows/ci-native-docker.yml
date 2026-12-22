@@ -29,10 +29,10 @@ jobs:
         working-directory: backend
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 25 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "25"
@@ -40,7 +40,7 @@ jobs:
           cache-dependency-path: backend/pom.xml
 
       - name: Run unit tests
-        run: ./mvnw test -B
+        run: chmod +x mvnw && ./mvnw test -B
 
   build-and-push-native:
     name: Build, Verify & Push Native Image
@@ -54,10 +54,10 @@ jobs:
       DOCKER_NET: ci-tomato-net
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build native Docker image (with GHA layer cache)
         uses: docker/build-push-action@v6
