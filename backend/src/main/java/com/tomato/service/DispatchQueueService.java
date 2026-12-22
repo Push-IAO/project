@@ -1,7 +1,9 @@
 package com.tomato.service;
 
 import com.tomato.config.RedisKeys;
+import com.tomato.config.TomatoConfig;
 import io.quarkus.redis.datasource.RedisDataSource;
+import io.quarkus.redis.datasource.stream.XAddArgs;
 import io.vertx.redis.client.Command;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -20,6 +22,9 @@ public class DispatchQueueService {
     private static final Logger LOG = Logger.getLogger(DispatchQueueService.class);
 
     @Inject
+    TomatoConfig config;
+
+    @Inject
     RedisDataSource redis;
 
     public void ensureConsumerGroup() {
@@ -36,6 +41,7 @@ public class DispatchQueueService {
     public void enqueueOrder(UUID orderId, int attempt) {
         redis.stream(String.class).xadd(
                 RedisKeys.DISPATCH_STREAM,
+                new XAddArgs().maxlen(config.dispatch().streamMaxLen()).nearlyExactTrimming(),
                 Map.of(
                         "order_id", orderId.toString(),
                         "attempt", Integer.toString(attempt),
@@ -53,6 +59,7 @@ public class DispatchQueueService {
     public void sendToDlq(UUID orderId, int attempt, String reason) {
         redis.stream(String.class).xadd(
                 RedisKeys.DISPATCH_DLQ,
+                new XAddArgs().maxlen(config.dispatch().dlqMaxLen()).nearlyExactTrimming(),
                 Map.of(
                         "order_id", orderId.toString(),
                         "attempt", Integer.toString(attempt),

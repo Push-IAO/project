@@ -35,9 +35,9 @@ public final class RedisScripts {
 
     /**
      * Checks that an order is not yet assigned and a rider is online, fresh, and below capacity
-     * before placing an offer reservation. Prevents concurrent workers from offering to an over-capacity rider.
-     * KEYS: [1]=dispatch:assigned:{orderId}, [2]=rider:meta:{riderId}, [3]=dispatch:tried:{orderId}, [4]=dispatch:offer_deadlines, [5]=dispatch:offer:{offerId}
-     * ARGV: [1]=riderId, [2]=nowMs, [3]=cutoffMs, [4]=expiresAtMs, [5]=deadlineMember, [6]=offerTtlSec, [7]=triedTtlSec
+     * (including unexpired pending offers) before placing an offer reservation.
+     * KEYS: [1]=dispatch:assigned:{orderId}, [2]=rider:meta:{riderId}, [3]=dispatch:tried:{orderId}, [4]=dispatch:offer_deadlines, [5]=dispatch:offer:{offerId}, [6]=rider:pending_offers:{riderId}
+     * ARGV: [1]=riderId, [2]=nowMs, [3]=cutoffMs, [4]=expiresAtMs, [5]=deadlineMember, [6]=offerTtlSec, [7]=triedTtlSec, [8]=offerId
      * Returns: 1 if reserved, 0 if ineligible
      */
     public static final String RESERVE_RIDER_OFFER = """
@@ -51,13 +51,16 @@ public final class RedisScripts {
             local lastSeen = tonumber(redis.call('HGET', KEYS[2], 'last_seen_ms') or '0')
             local active = tonumber(redis.call('HGET', KEYS[2], 'active_orders') or '0')
             local cap = tonumber(redis.call('HGET', KEYS[2], 'capacity') or '0')
-            if online ~= '1' or lastSeen < tonumber(ARGV[3]) or cap <= 0 or active >= cap then
+            local pending = tonumber(redis.call('SCARD', KEYS[6]) or '0')
+            if online ~= '1' or lastSeen < tonumber(ARGV[3]) or cap <= 0 or (active + pending) >= cap then
                 return 0
             end
             redis.call('SADD', KEYS[3], ARGV[1])
             redis.call('EXPIRE', KEYS[3], ARGV[7])
             redis.call('ZADD', KEYS[4], ARGV[4], ARGV[5])
             redis.call('SET', KEYS[5], ARGV[1], 'EX', ARGV[6])
+            redis.call('SADD', KEYS[6], ARGV[8])
+            redis.call('EXPIRE', KEYS[6], ARGV[7])
             return 1
             """;
 

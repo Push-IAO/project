@@ -56,11 +56,11 @@ public class RateLimitFilter implements ContainerRequestFilter, ContainerRespons
             return;
         }
         String path = requestContext.getUriInfo().getPath();
-        if (isExempt(path)) {
+        String method = requestContext.getMethod();
+        if (isExempt(method, path)) {
             return;
         }
 
-        String method = requestContext.getMethod();
         String bucket = resolveBucket(method, path);
         int limit = resolveLimit(bucket);
         int windowSec = config.rateLimit().windowSeconds();
@@ -109,15 +109,31 @@ public class RateLimitFilter implements ContainerRequestFilter, ContainerRespons
     }
 
     static boolean isExempt(String path) {
+        return isExempt(null, path);
+    }
+
+    static boolean isExempt(String method, String path) {
         if (path == null) {
             return true;
         }
         String normalized = path.startsWith("/") ? path : "/" + path;
-        return normalized.startsWith("/q/health")
+        if (normalized.startsWith("/q/health")
                 || normalized.startsWith("/q/openapi")
                 || normalized.startsWith("/docs")
                 || normalized.startsWith("/api/payments/webhook")
-                || normalized.startsWith("/api/eval/");
+                || normalized.startsWith("/api/eval/")) {
+            return true;
+        }
+        // Exempt high-frequency zero-DB rider offer polling and atomic accept/decline actions.
+        if (normalized.startsWith("/api/riders/")) {
+            if (normalized.endsWith("/offers") && (method == null || "GET".equalsIgnoreCase(method))) {
+                return true;
+            }
+            if ((normalized.endsWith("/accept") || normalized.endsWith("/decline")) && normalized.contains("/offers/")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static String resolveBucket(String method, String path) {

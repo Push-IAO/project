@@ -6,7 +6,9 @@ compatibility_date = "2026-01-01"
 crons = ["*/10 * * * *"]
 
 [vars]
+# Replace your-backend.onrender.com with your real Render Web Service URL once deployed.
 # Pings liveness ONLY while idle so Neon Postgres and Redis pools stay untouched (zero connection overflow).
 HEALTH_URL = "https://your-backend.onrender.com/q/health/live"
-# Optional: set READY_URL only during active eval/demo windows if you also want Redis/Neon pre-warmed.
+# Judging / eval window pre-warm: uncomment READY_URL below to keep Neon warm (avoids 1-3s first-request cold start).
+# Comment it back out after judging to save Neon free-tier CU-hours.
 # READY_URL = "https://your-backend.onrender.com/q/health/ready"

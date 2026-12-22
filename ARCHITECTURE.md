@@ -149,8 +149,9 @@ stateDiagram-v2
 
 - **Idempotency (`POST /api/orders`)**: Requires `Idempotency-Key`. Stores `(actor_id, idempotency_key, request_hash, order_id)` in `idempotency_keys` (unique constraint).
   - Same key + same SHA-256 `request_hash` → replays the original order with header `Idempotency-Replayed: true`.
-  - Same key + different payload hash → rejects with `409 IDEMPOTENCY_KEY_REUSED`.
-- **Payment gate**: Transitioning `PLACED → ACCEPTED` is rejected unless `payment_status = SUCCEEDED` (set exclusively via verified HMAC webhook).
+  - Same key + different payload hash → rejects with `409 IDEMPOTENCY_CONFLICT`.
+  - Concurrent duplicate requests with the same key wait briefly (up to `2s`, holding no DB connection) and replay the winner's order (`200 OK`, `Idempotency-Replayed: true`).
+- **Payment gate & auto-accept**: `payment.succeeded` atomically marks `payment_status = SUCCEEDED` and auto-transitions `PLACED → ACCEPTED` (recording history). Manual `POST /api/orders/{id}/status {"status": "ACCEPTED"}` on an already-paid `ACCEPTED` order is an idempotent `200 OK` no-op for `RESTAURANT`/`ADMIN`.
 
 ### 4.2 Async Dispatch Worker (Never Inside HTTP Request)
 
@@ -175,7 +176,7 @@ sequenceDiagram
     ATT->>KV: EVAL RESERVE_RIDER_OFFER (1 RTT atomic check+reserve)
     ATT->>DB: Insert dispatch_offer (PENDING, expires_at = +30s)
     ATT->>KV: SADD rider:pending_offers:{riderId} offerId
-    Note over WRK,KV: 5s scheduler sweeps offer deadlines and re-enqueues expired or declined orders (max 10 attempts, then dispatch:dlq)
+    Note over WRK,KV: 1s scheduler sweeps offer deadlines and re-enqueues expired or declined orders (max 10 attempts, then dispatch:dlq)
 ```
 
 - Runs on a **bounded virtual-thread executor** (`DISPATCH_WORKER_CONCURRENCY=4` + `Semaphore`) with clean `ShutdownEvent` draining so Hibernate never closes `EntityManagerFactory` mid-attempt.
@@ -183,14 +184,15 @@ sequenceDiagram
 
 ### 4.3 Five-Layer Double-Booking & Over-Capacity Defense
 
-1. **Redis atomic reservation** (`RESERVE_RIDER_OFFER` Lua): Refuses if `dispatch:assigned:{orderId}` exists, rider was already tried, rider is offline/stale (`>= 60s`), or `active_orders >= capacity`.
+1. **Redis atomic reservation** (`RESERVE_RIDER_OFFER` Lua): Refuses if `dispatch:assigned:{orderId}` exists, rider was already tried, rider is offline/stale (`>= 60s`), or **`(active_orders + SCARD(rider:pending_offers)) >= capacity`**, then atomically adds `offerId` to `rider:pending_offers:{riderId}` in the same RTT.
 2. **Strict `orders`-first lock ordering**: [OfferService.acceptOffer](./backend/src/main/java/com/tomato/service/OfferService.java) always locks/updates the single `orders` row *before* touching `riders`, serializing competing riders and eliminating AB/BA deadlocks.
 3. **Atomic conditional SQL updates**:
    - `orders`: assigns rider only if `rider_id IS NULL AND status = 'READY'`.
    - `riders`: increments `active_orders` only if `active_orders < capacity` (also enforced by DB `CHECK (active_orders >= 0 AND active_orders <= capacity)`).
 4. **PostgreSQL partial unique indexes**:
-   - `uq_dispatch_offer_accepted_order` on `dispatch_offers (order_id) WHERE status = 'ACCEPTED'` — mathematically prevents two accepted riders for one order.
-   - `uq_dispatch_offer_pending_pair` on `dispatch_offers (order_id, rider_id) WHERE status = 'PENDING'`.
+   - `uq_dispatch_offer_pending_order` (`V3`) on `dispatch_offers (order_id) WHERE status = 'PENDING'` — guarantees at most **one** live pending offer per order even under parallel dispatch workers.
+   - `uq_dispatch_offer_accepted_order` (`V1`) on `dispatch_offers (order_id) WHERE status = 'ACCEPTED'` — mathematically prevents two accepted riders for one order.
+   - `uq_dispatch_offer_pending_pair` (`V1`) on `dispatch_offers (order_id, rider_id) WHERE status = 'PENDING'`.
 5. **Post-commit Redis sync** (`COMMIT_OFFER_ACCEPT` Lua): Marks `dispatch:assigned:{orderId}`, increments `active_orders`, removes deadline entry, clears `rider:pending_offers` for the winner and cancelled siblings, and caches active order coords for zero-DB ping tracking.
 
 ### 4.4 High-Frequency Rider Location Ingestion
@@ -229,7 +231,7 @@ sequenceDiagram
 
 - **Route Batching (`RouteBatchingScorer`, O(1))**: When a rider already carries 1 active order (and `capacity >= 2`), compares both stop orderings (`P1→P2→D1→D2` vs `P1→P2→D2→D1`) against pickup detour (`<= 1.5 km`), dropoff detour (`<= 3.0 km`) or bearing cosine (`>= 0.35`), and added time (`<= 8 min`). Stores shared `batch_group_id` on `orders` and `dispatch_offers`.
 - **Surge-Aware Assignment (`SurgeCalculator`, O(1))**: Quantizes demand into `0.025°` geo-cells (`surge:demand:{cell}`), computes multiplier tiers (`1.0x`, `1.25x`, `1.5x`, `2.0x`), and under surge (`>= 1.25x`) grants compatible batched riders a scoring discount (`batchBoostFactor=0.6`) so the fleet doubles effective throughput.
-- **Rate Limiting (`RateLimitFilter`)**: Atomic 1-RTT Lua fixed-window limiter (`rl:{bucket}:{subject}`) returning `429 RATE_LIMITED` with `Retry-After`. Defaults per `60s`: `auth=20`, `orders=30`, `location=30`, `support=10`, `default=120`.
+- **Rate Limiting (`RateLimitFilter`)**: Atomic 1-RTT Lua fixed-window limiter (`rl:{bucket}:{subject}`) returning `429 RATE_LIMITED` with `Retry-After`. Exempts health/docs/webhook/eval plus high-frequency zero-DB rider offer polling (`GET .../offers`) and offer accept/decline actions. Defaults per `60s`: `auth=20`, `orders=30` (`500` in eval `.env`), `location=60`, `support=10`, `default=300`.
 
 ---
 
@@ -311,8 +313,8 @@ Registry source of truth: [RedisKeys.java](./backend/src/main/java/com/tomato/co
 | `rider:active_orders:{id}` | Set | `O(1)` | `6h` | Active order IDs assigned to a rider |
 | `rider:active_coords:{id}` | Hash | `O(1)` | `24h` | Encoded `status\|pLat\|pLng\|dLat\|dLng` for zero-DB ping ETA & batching |
 | `rider:pending_offers:{id}` | Set | `O(1)` `SCARD` | Offer lifecycle | Zero-DB fast path for `GET /api/riders/{id}/offers` |
-| `dispatch:orders` | Stream | `O(1)` `XADD` / `XREADGROUP` | Trimmed by consumer group | Primary async dispatch queue |
-| `dispatch:dlq` | Stream | `O(1)` | Persistent | Orders exhausting `DISPATCH_MAX_ATTEMPTS` |
+| `dispatch:orders` | Stream | `O(1)` `XADD` / `XREADGROUP` | `MAXLEN ~ 10000` | Primary bounded async dispatch queue (safe on `25 MB` `noeviction` Valkey) |
+| `dispatch:dlq` | Stream | `O(1)` | `MAXLEN ~ 2000` | Bounded dead-letter queue for orders exhausting `DISPATCH_MAX_ATTEMPTS` |
 | `dispatch:offer_deadlines` | Sorted Set | `O(log N)` | Removed on accept/decline/expire | `offerId:orderId:riderId` scored by `expires_at` ms |
 | `dispatch:retry_queue` | Sorted Set | `O(log N)` | Removed when promoted | Delayed retries back onto `dispatch:orders` |
 | `dispatch:offer:{offerId}` | String | `O(1)` | `30s` | Fast existence lock for active offer |

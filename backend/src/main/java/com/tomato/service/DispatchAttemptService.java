@@ -49,7 +49,6 @@ public class DispatchAttemptService {
 
     private static final Logger LOG = Logger.getLogger(DispatchAttemptService.class);
     private static final int TRIED_SET_TTL_SECONDS = 7_200;
-    private static final int PENDING_SET_TTL_SECONDS = 7_200;
     private static final int MAX_CANDIDATES_PER_RADIUS = 20;
 
     private record CandidateRef(UUID riderId, String rawRiderId, double distanceKm) {
@@ -212,6 +211,7 @@ public class DispatchAttemptService {
                 long offerExpiresAtMs = offerNowMs + (offerTtlSec * 1000L);
                 Instant offerExpiresAt = Instant.ofEpochMilli(offerExpiresAtMs);
 
+                String pendingKey = RedisKeys.riderPendingOffers(best.riderId());
                 Response reserved = lua.eval(
                         RedisScripts.RESERVE_RIDER_OFFER,
                         List.of(
@@ -219,7 +219,8 @@ public class DispatchAttemptService {
                                 RedisKeys.riderMeta(best.riderId()),
                                 RedisKeys.dispatchTried(orderId),
                                 RedisKeys.DISPATCH_OFFER_DEADLINES,
-                                RedisKeys.dispatchOffer(offerId)
+                                RedisKeys.dispatchOffer(offerId),
+                                pendingKey
                         ),
                         List.of(
                                 best.rawRiderId(),
@@ -228,7 +229,8 @@ public class DispatchAttemptService {
                                 Long.toString(offerExpiresAtMs),
                                 deadlineMember,
                                 Integer.toString(offerTtlSec),
-                                Integer.toString(TRIED_SET_TTL_SECONDS)
+                                Integer.toString(TRIED_SET_TTL_SECONDS),
+                                offerId.toString()
                         )
                 );
 
@@ -251,17 +253,13 @@ public class DispatchAttemptService {
                 boolean inserted = QuarkusTransaction.requiringNew()
                         .call(() -> offerRepository.insertPendingOfferIfAbsent(offer));
                 if (inserted) {
-                    // Track pending offer in Redis so idle GET /api/riders/{id}/offers skips Postgres.
-                    String pendingKey = RedisKeys.riderPendingOffers(best.riderId());
-                    redis.set(String.class).sadd(pendingKey, offerId.toString());
-                    redis.key(String.class).expire(pendingKey, PENDING_SET_TTL_SECONDS);
-
                     LOG.infof("Offered order %s to rider %s (offer=%s, dist=%.2fkm, batched=%s, detour=%.2fkm, surge=%sx, ttl=%ds)",
                             orderId, best.riderId(), offerId, offer.distanceKm, best.batched(), best.detourKm(), surgeMultiplier, offerTtlSec);
                     return;
                 }
                 redis.sortedSet(String.class).zrem(RedisKeys.DISPATCH_OFFER_DEADLINES, deadlineMember);
                 redis.key(String.class).del(RedisKeys.dispatchOffer(offerId));
+                redis.set(String.class).srem(pendingKey, offerId.toString());
             }
         }
 

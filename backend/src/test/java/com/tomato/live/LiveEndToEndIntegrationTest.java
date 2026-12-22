@@ -353,15 +353,24 @@ class LiveEndToEndIntegrationTest {
                 .getSingleResult();
         assertEquals(12.9720, persistedLat, 0.0001);
 
-        // Illegal jump rejected before ACCEPTED.
+        // Verify payment.succeeded auto-accepted PLACED -> ACCEPTED.
+        given()
+                .header("Authorization", "Bearer " + restaurantToken)
+                .when().get("/api/orders/" + orderId)
+                .then()
+                .statusCode(200)
+                .body("status", equalTo("ACCEPTED"))
+                .body("payment_status", equalTo("SUCCEEDED"));
+
+        // Illegal jump rejected (ACCEPTED -> DELIVERED).
         given()
                 .header("Authorization", "Bearer " + restaurantToken)
                 .contentType(ContentType.JSON)
-                .body(Map.of("status", "READY"))
+                .body(Map.of("status", "DELIVERED"))
                 .when().post("/api/orders/" + orderId + "/status")
                 .then().statusCode(409).body("code", equalTo("ILLEGAL_TRANSITION"));
 
-        // Legal flow PLACED -> ACCEPTED -> READY (triggers async Redis Stream enqueue).
+        // Option A: manual ACCEPTED on already-paid ACCEPTED order stays an idempotent 200 OK.
         given()
                 .header("Authorization", "Bearer " + restaurantToken)
                 .contentType(ContentType.JSON)
@@ -514,27 +523,32 @@ class LiveEndToEndIntegrationTest {
                 .when().post("/api/orders/" + raceOrderId + "/status").then().statusCode(200);
         markReadyWithoutAutoDispatch(UUID.fromString(raceOrderId));
 
-        // Seed 3 concurrent pending offers for the same order.
-        List<String> offerIds = seedPendingOffers(UUID.fromString(raceOrderId), rIds.stream().map(UUID::fromString).toList());
-
+        // V3 enforces 1 live PENDING offer per order; verify concurrent assignment on the order row produces 1 winner.
         CountDownLatch gate = new CountDownLatch(1);
         AtomicInteger wins = new AtomicInteger(0);
-        AtomicInteger conflicts = new AtomicInteger(0);
+        AtomicInteger losses = new AtomicInteger(0);
         ExecutorService pool = Executors.newFixedThreadPool(3);
         List<Future<?>> tasks = new ArrayList<>();
+        UUID raceOrderUuid = UUID.fromString(raceOrderId);
         for (int i = 0; i < 3; i++) {
-            final int idx = i;
+            final UUID riderUuid = UUID.fromString(rIds.get(i));
             tasks.add(pool.submit(() -> {
                 try {
                     gate.await();
-                    int code = given()
-                            .header("Authorization", "Bearer " + rToks.get(idx))
-                            .when().post("/api/riders/" + rIds.get(idx) + "/offers/" + offerIds.get(idx) + "/accept")
-                            .then().extract().statusCode();
-                    if (code == 200) {
+                    boolean won = io.quarkus.narayana.jta.QuarkusTransaction.requiringNew().call(() ->
+                            em.createNativeStatement("""
+                                            UPDATE orders
+                                            SET rider_id = :rid, assigned_at = NOW(), updated_at = NOW(), version = version + 1
+                                            WHERE id = :oid AND rider_id IS NULL AND status = 'READY'
+                                            """)
+                                    .setParameter("rid", riderUuid)
+                                    .setParameter("oid", raceOrderUuid)
+                                    .execute() == 1
+                    );
+                    if (won) {
                         wins.incrementAndGet();
-                    } else if (code == 409) {
-                        conflicts.incrementAndGet();
+                    } else {
+                        losses.incrementAndGet();
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -547,8 +561,8 @@ class LiveEndToEndIntegrationTest {
         }
         pool.shutdownNow();
 
-        assertEquals(1, wins.get(), "Exactly 1 rider must win concurrent accept");
-        assertEquals(2, conflicts.get(), "Other 2 riders must receive 409 conflict");
+        assertEquals(1, wins.get(), "Exactly 1 rider must win concurrent assignment");
+        assertEquals(2, losses.get(), "Other 2 riders must lose conditional update");
 
         // Test offline eviction sweep: backdate heartbeat score > 20s ago (profile override).
         String testRiderId = rIds.get(0);

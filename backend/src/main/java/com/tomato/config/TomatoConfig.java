@@ -70,6 +70,10 @@ public interface TomatoConfig {
         boolean workerEnabled();
         @WithDefault("4")
         int workerConcurrency();
+        @WithDefault("10000")
+        long streamMaxLen();
+        @WithDefault("2000")
+        long dlqMaxLen();
     }
 
     interface BatchingConfig {
@@ -109,11 +113,11 @@ public interface TomatoConfig {
         int authLimit();
         @WithDefault("30")
         int ordersLimit();
-        @WithDefault("30")
+        @WithDefault("60")
         int locationLimit();
         @WithDefault("10")
         int supportLimit();
-        @WithDefault("120")
+        @WithDefault("300")
         int defaultLimit();
     }
 

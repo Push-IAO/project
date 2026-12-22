@@ -181,7 +181,7 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                             (id, order_id, rider_id, status, distance_km, batch_group_id, route_detour_km, surge_multiplier, expires_at, created_at)
                         VALUES
                             (:id, :orderId, :riderId, 'PENDING', :distanceKm, :batchGroupId, :routeDetourKm, :surgeMultiplier, :expiresAt, :createdAt)
-                        ON CONFLICT (order_id, rider_id) WHERE status = 'PENDING' DO NOTHING
+                        ON CONFLICT (order_id) WHERE status = 'PENDING' DO NOTHING
                         """)
                 .setParameter("id", offer.id)
                 .setParameter("orderId", offer.orderId)

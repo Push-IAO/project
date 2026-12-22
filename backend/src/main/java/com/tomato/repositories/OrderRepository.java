@@ -210,6 +210,8 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
                         UPDATE orders
                         SET payment_status = 'SUCCEEDED',
                             paid_at = COALESCE(paid_at, :now),
+                            status = CASE WHEN status = 'PLACED' THEN 'ACCEPTED' ELSE status END,
+                            accepted_at = CASE WHEN status = 'PLACED' THEN COALESCE(accepted_at, :now) ELSE accepted_at END,
                             updated_at = :now,
                             version = version + 1
                         WHERE id = :orderId AND payment_status <> 'SUCCEEDED'

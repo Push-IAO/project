@@ -5,9 +5,13 @@ import com.tomato.config.TomatoConfig;
 import com.tomato.dtos.OrderDtos.OrderTrackingEvent;
 import com.tomato.dtos.PaymentDtos.PaymentWebhookAck;
 import com.tomato.dtos.PaymentDtos.PaymentWebhookEvent;
+import com.tomato.entities.OrderStatus;
+import com.tomato.entities.OrderStatusHistoryEntity;
 import com.tomato.entities.PaymentStatus;
+import com.tomato.entities.Role;
 import com.tomato.repositories.OrderRepository;
 import com.tomato.repositories.OrderRepository.OrderPaymentView;
+import com.tomato.repositories.OrderStatusHistoryRepository;
 import com.tomato.repositories.PaymentEventRepository;
 import com.tomato.utils.HmacVerifier;
 import com.tomato.utils.JsonCodec;
@@ -37,6 +41,9 @@ public class PaymentWebhookService {
 
     @Inject
     OrderRepository orderRepository;
+
+    @Inject
+    OrderStatusHistoryRepository historyRepository;
 
     @Inject
     TrackingHubService trackingHub;
@@ -118,12 +125,25 @@ public class PaymentWebhookService {
         }
 
         OrderPaymentView order = orderOpt.get();
+        OrderStatus resultingStatus = order.status();
         if (order.paymentStatus() != PaymentStatus.SUCCEEDED) {
-            orderRepository.atomicMarkPaymentSucceeded(order.id(), now);
+            boolean updated = orderRepository.atomicMarkPaymentSucceeded(order.id(), now);
+            if (updated && order.status() == OrderStatus.PLACED) {
+                resultingStatus = OrderStatus.ACCEPTED;
+                OrderStatusHistoryEntity entry = new OrderStatusHistoryEntity();
+                entry.id = UuidV7.next();
+                entry.orderId = order.id();
+                entry.fromStatus = OrderStatus.PLACED;
+                entry.toStatus = OrderStatus.ACCEPTED;
+                entry.actorRole = Role.ADMIN;
+                entry.reason = "payment_succeeded";
+                entry.createdAt = now;
+                historyRepository.persist(entry);
+            }
         }
 
         OrderTrackingEvent tracking = new OrderTrackingEvent(
-                "status", order.id(), order.status(), PaymentStatus.SUCCEEDED,
+                "status", order.id(), resultingStatus, PaymentStatus.SUCCEEDED,
                 order.riderId(), null, null, null, null, null, now
         );
         return new Outcome(new PaymentWebhookAck(true, false, event.id(), "PROCESSED"), tracking);

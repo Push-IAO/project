@@ -159,6 +159,8 @@ class DelayClassifierServiceTest {
                     @Override public double transitDelayMultiplier() { return 1.5; }
                     @Override public boolean workerEnabled() { return false; }
                     @Override public int workerConcurrency() { return 4; }
+                    @Override public long streamMaxLen() { return 10_000; }
+                    @Override public long dlqMaxLen() { return 2_000; }
                 };
             }
         };

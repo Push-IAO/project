@@ -32,6 +32,7 @@ import com.tomato.utils.OrderAccessPolicy;
 import com.tomato.utils.OrderStateMachine;
 import com.tomato.utils.PayloadHasher;
 import com.tomato.utils.UuidV7;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.value.SetArgs;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -56,6 +57,7 @@ public class OrderService {
     private static final Logger LOG = Logger.getLogger(OrderService.class);
     private static final int IDEMPOTENCY_TTL_SECONDS = 86_400;
     private static final int IDEMPOTENCY_LOCK_SECONDS = 30;
+    private static final long IDEMPOTENCY_WAIT_BUDGET_MS = 2_000L;
     private static final int MAX_RESTAURANT_CACHE = 1_000;
     private static final String LOCK_SENTINEL = "IN_PROGRESS";
 
@@ -110,7 +112,7 @@ public class OrderService {
     @Inject
     TransactionSynchronizationRegistry txSync;
 
-    @Transactional
+    // Non-transactional wrapper so concurrent duplicate requests wait without holding a JDBC connection.
     public CreateOrderOutcome createOrder(UUID actorId, Role role, String idempotencyKey, CreateOrderRequest req) {
         if (role != Role.CUSTOMER && role != Role.ADMIN) {
             throw ApiException.forbidden("FORBIDDEN", "Only customers or admins can place orders");
@@ -122,38 +124,77 @@ public class OrderService {
         String requestHash = PayloadHasher.sha256Hex(json.toJson(req));
         String redisKey = RedisKeys.idempotencyOrder(actorId, key);
 
-        // 1) Redis fast-path duplicate check / in-flight lock.
-        boolean lockAcquired = false;
-        try {
-            String cached = redis.value(String.class).get(redisKey);
-            if (cached != null && !LOCK_SENTINEL.equals(cached)) {
-                Optional<IdempotencyKeyEntity> dbRec = idempotencyKeyRepository.findByActorAndKey(actorId, key);
-                if (dbRec.isPresent()) {
-                    return replayOrConflict(dbRec.get(), requestHash);
-                }
-            } else if (LOCK_SENTINEL.equals(cached)) {
-                throw ApiException.conflict("IDEMPOTENCY_IN_PROGRESS", "A request with this Idempotency-Key is currently being processed");
+        boolean lockAcquired = acquireIdempotencyLockOrWait(actorId, key, requestHash, redisKey);
+        if (lockAcquired == false) {
+            // Check whether Redis now has the completed orderId or Postgres committed it.
+            Optional<CreateOrderOutcome> replayed = QuarkusTransaction.requiringNew().call(() ->
+                    idempotencyKeyRepository.findByActorAndKey(actorId, key)
+                            .map(rec -> replayOrConflict(rec, requestHash))
+            );
+            if (replayed.isPresent()) {
+                return replayed.get();
             }
-            lockAcquired = redis.value(String.class).setGet(redisKey, LOCK_SENTINEL, new SetArgs().nx().ex(IDEMPOTENCY_LOCK_SECONDS)) == null;
-            if (!lockAcquired) {
-                Optional<IdempotencyKeyEntity> dbRec = idempotencyKeyRepository.findByActorAndKey(actorId, key);
-                if (dbRec.isPresent()) {
-                    return replayOrConflict(dbRec.get(), requestHash);
-                }
-                throw ApiException.conflict("IDEMPOTENCY_IN_PROGRESS", "A request with this Idempotency-Key is currently being processed");
-            }
-        } catch (ApiException e) {
-            throw e;
-        } catch (RuntimeException e) {
-            LOG.warnf("Redis idempotency lock unavailable, falling back to Postgres: %s", e.getMessage());
         }
 
-        // Release temporary lock if transaction rolls back.
+        boolean shouldClearOnFailure = lockAcquired;
+        try {
+            return QuarkusTransaction.requiringNew().call(() ->
+                    createOrderInTx(actorId, role, key, requestHash, redisKey, req, shouldClearOnFailure)
+            );
+        } catch (RuntimeException e) {
+            if (shouldClearOnFailure) {
+                clearRedisKeyQuietly(redisKey);
+            }
+            throw e;
+        }
+    }
+
+    private boolean acquireIdempotencyLockOrWait(UUID actorId, String key, String requestHash, String redisKey) {
+        long deadlineMs = System.currentTimeMillis() + IDEMPOTENCY_WAIT_BUDGET_MS;
+        long backoffMs = 25L;
+        while (true) {
+            try {
+                String cached = redis.value(String.class).get(redisKey);
+                if (cached != null && !LOCK_SENTINEL.equals(cached)) {
+                    return false;
+                }
+                if (!LOCK_SENTINEL.equals(cached)) {
+                    boolean won = redis.value(String.class)
+                            .setGet(redisKey, LOCK_SENTINEL, new SetArgs().nx().ex(IDEMPOTENCY_LOCK_SECONDS)) == null;
+                    if (won) {
+                        return true;
+                    }
+                }
+            } catch (RuntimeException e) {
+                LOG.warnf("Redis idempotency lock unavailable, falling back to Postgres: %s", e.getMessage());
+                return false;
+            }
+
+            // Another request holds IN_PROGRESS: wait briefly without holding a DB connection.
+            if (System.currentTimeMillis() >= deadlineMs) {
+                throw ApiException.conflict("IDEMPOTENCY_IN_PROGRESS",
+                        "A request with this Idempotency-Key is currently being processed");
+            }
+            try {
+                Thread.sleep(backoffMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw ApiException.conflict("IDEMPOTENCY_IN_PROGRESS",
+                        "Interrupted while waiting for concurrent idempotent request");
+            }
+            backoffMs = Math.min(150L, backoffMs * 2);
+        }
+    }
+
+    CreateOrderOutcome createOrderInTx(
+            UUID actorId, Role role, String key, String requestHash, String redisKey,
+            CreateOrderRequest req, boolean lockAcquired
+    ) {
         if (lockAcquired) {
             registerRollbackCleanup(redisKey);
         }
 
-        // 2) Durable Postgres idempotency check.
+        // Durable Postgres idempotency check.
         Optional<IdempotencyKeyEntity> existing = idempotencyKeyRepository.findByActorAndKey(actorId, key);
         if (existing.isPresent()) {
             UUID existingOrderId = existing.get().orderId;
@@ -247,6 +288,17 @@ public class OrderService {
 
         OrderStatus from = order.status;
         OrderStatus to = req.status();
+
+        // Option A: payment.succeeded auto-accepts PLACED -> ACCEPTED; keep manual ACCEPTED idempotent for restaurants/admins.
+        if (from == OrderStatus.ACCEPTED && to == OrderStatus.ACCEPTED
+                && order.paymentStatus == PaymentStatus.SUCCEEDED
+                && (role == Role.RESTAURANT || role == Role.ADMIN)) {
+            assertTransitionOwnership(order, OrderStatus.ACCEPTED, actorId, role);
+            Optional<LiveRiderMeta> riderMeta = order.riderId != null
+                    ? locationService.getLiveMeta(order.riderId)
+                    : Optional.empty();
+            return toResponse(order, riderMeta, computeEta(order, riderMeta, Instant.now()));
+        }
 
         if (!OrderStateMachine.canTransition(from, to)) {
             throw ApiException.conflict("ILLEGAL_TRANSITION",
@@ -395,14 +447,18 @@ public class OrderService {
             @Override
             public void afterCompletion(int status) {
                 if (status != Status.STATUS_COMMITTED) {
-                    try {
-                        redis.key(String.class).del(redisKey);
-                    } catch (RuntimeException e) {
-                        LOG.warnf("Failed clearing Redis idempotency lock %s: %s", redisKey, e.getMessage());
-                    }
+                    clearRedisKeyQuietly(redisKey);
                 }
             }
         });
+    }
+
+    private void clearRedisKeyQuietly(String redisKey) {
+        try {
+            redis.key(String.class).del(redisKey);
+        } catch (RuntimeException e) {
+            LOG.warnf("Failed clearing Redis idempotency lock %s: %s", redisKey, e.getMessage());
+        }
     }
 
     private void runAfterCommit(Runnable action) {

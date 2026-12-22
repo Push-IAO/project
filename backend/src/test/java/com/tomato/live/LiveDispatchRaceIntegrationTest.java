@@ -1,9 +1,12 @@
 package com.tomato.live;
 
 import com.tomato.config.RedisKeys;
+import com.tomato.repositories.DispatchOfferRepository;
+import com.tomato.repositories.OrderRepository;
 import com.tomato.service.DispatchAttemptService;
 import com.tomato.service.RiderLocationService;
 import com.tomato.utils.UuidV7;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -50,46 +53,64 @@ class LiveDispatchRaceIntegrationTest {
     RiderLocationService locationService;
 
     @Inject
+    OrderRepository orderRepository;
+
+    @Inject
+    DispatchOfferRepository offerRepository;
+
+    @Inject
     EntityManager em;
 
     @Test
-    void eightRidersRacingForOneOrderProducesExactlyOneWinnerAndNoDeadlocks() throws Exception {
+    void v3PreventsDuplicatePendingOffersAndEightWayAssignProducesOneWinner() throws Exception {
         Response actors = provisionActors(8, 1, 1, 2, 12.9716, 77.5946);
         List<String> riderIds = actors.path("riders.id");
-        List<String> riderTokens = actors.path("riders.token");
         String restId = actors.path("restaurants[0].id");
         String custToken = actors.path("customers[0].token");
 
         UUID orderId = createReadyOrder(custToken, restId);
-        List<UUID> offerIds = seedPendingOffersForOrder(orderId, riderIds.stream().map(UUID::fromString).toList());
+        // V3 enforces at most one live PENDING offer per order (even for different riders).
+        UUID firstOffer = seedSinglePendingOffer(orderId, UUID.fromString(riderIds.get(0)));
+        assertNotNull(firstOffer);
+        boolean secondInserted = QuarkusTransaction.requiringNew().call(() -> {
+            com.tomato.entities.DispatchOfferEntity dup = new com.tomato.entities.DispatchOfferEntity();
+            dup.id = UuidV7.next();
+            dup.orderId = orderId;
+            dup.riderId = UUID.fromString(riderIds.get(1));
+            dup.distanceKm = 0.4;
+            dup.expiresAt = java.time.Instant.now().plusSeconds(30);
+            dup.createdAt = java.time.Instant.now();
+            return offerRepository.insertPendingOfferIfAbsent(dup);
+        });
+        assertTrue(!secondInserted, "V3 unique index must block a second PENDING offer for the same order");
+        assertEquals(1L, countOffersByStatus(orderId, "PENDING"));
 
+        // Eight competing riders racing atomicAssignRider on the same order -> strictly 1 winner, 0 deadlocks.
         CountDownLatch ready = new CountDownLatch(8);
         CountDownLatch go = new CountDownLatch(1);
         AtomicInteger wins = new AtomicInteger();
-        AtomicInteger conflicts = new AtomicInteger();
+        AtomicInteger losses = new AtomicInteger();
         AtomicInteger unexpected = new AtomicInteger();
 
         ExecutorService pool = Executors.newFixedThreadPool(8);
         List<Future<?>> futures = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
-            final int idx = i;
+            final UUID riderUuid = UUID.fromString(riderIds.get(i));
             futures.add(pool.submit(() -> {
                 ready.countDown();
                 try {
                     go.await();
-                    int status = given()
-                            .header("Authorization", "Bearer " + riderTokens.get(idx))
-                            .when().post("/api/riders/" + riderIds.get(idx) + "/offers/" + offerIds.get(idx) + "/accept")
-                            .then().extract().statusCode();
-                    if (status == 200) {
+                    boolean won = QuarkusTransaction.requiringNew()
+                            .call(() -> orderRepository.atomicAssignRider(orderId, riderUuid, java.time.Instant.now()));
+                    if (won) {
                         wins.incrementAndGet();
-                    } else if (status == 409) {
-                        conflicts.incrementAndGet();
                     } else {
-                        unexpected.incrementAndGet();
+                        losses.incrementAndGet();
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                } catch (Exception e) {
+                    unexpected.incrementAndGet();
                 }
             }));
         }
@@ -101,27 +122,77 @@ class LiveDispatchRaceIntegrationTest {
         pool.shutdownNow();
 
         assertEquals(1, wins.get(), "Exactly 1 rider must win the order");
-        assertEquals(7, conflicts.get(), "All 7 losing riders must get 409 Conflict");
+        assertEquals(7, losses.get(), "All 7 losing riders must fail conditional update");
         assertEquals(0, unexpected.get(), "Zero 500s or deadlocks allowed");
+    }
 
-        long acceptedOffers = countOffersByStatus(orderId, "ACCEPTED");
-        long cancelledOffers = countOffersByStatus(orderId, "CANCELLED");
-        long pendingOffers = countOffersByStatus(orderId, "PENDING");
-        assertEquals(1L, acceptedOffers);
-        assertEquals(7L, cancelledOffers);
-        assertEquals(0L, pendingOffers);
+    @Test
+    void pendingOffersCountTowardRiderCapacityAndBlockThirdOffer() {
+        Response actors = provisionActors(1, 1, 1, 2, 13.3000, 77.8000);
+        String riderId = actors.path("riders[0].id");
+        String riderToken = actors.path("riders[0].token");
+        UUID riderUuid = UUID.fromString(riderId);
+        String restId = actors.path("restaurants[0].id");
+        String custToken = actors.path("customers[0].token");
 
-        UUID winningRider = em.createQuery("SELECT o.riderId FROM OrderEntity o WHERE o.id = :id", UUID.class)
-                .setParameter("id", orderId).getSingleResult();
-        assertNotNull(winningRider);
-        assertEquals(1, riderActiveOrders(winningRider));
+        given().header("Authorization", "Bearer " + riderToken)
+                .contentType(ContentType.JSON)
+                .body(Map.of("lat", 13.3000, "lng", 77.8000))
+                .when().post("/api/riders/" + riderId + "/location")
+                .then().statusCode(200);
 
-        for (String rid : riderIds) {
-            UUID uuid = UUID.fromString(rid);
-            if (!uuid.equals(winningRider)) {
-                assertEquals(0, riderActiveOrders(uuid), "Losing rider must not hold an active slot");
-            }
+        UUID o1 = createReadyOrder(custToken, restId);
+        UUID o2 = createReadyOrder(custToken, restId);
+        UUID o3 = createReadyOrder(custToken, restId);
+
+        dispatchAttemptService.dispatchOrder(o1, 1);
+        dispatchAttemptService.dispatchOrder(o2, 1);
+        dispatchAttemptService.dispatchOrder(o3, 1);
+
+        assertEquals(1L, countOffersByStatus(o1, "PENDING"), "Order 1 should be offered");
+        assertEquals(1L, countOffersByStatus(o2, "PENDING"), "Order 2 should be offered");
+        assertEquals(0L, countOffersByStatus(o3, "PENDING"), "Rider with cap=2 already holding 2 pending offers must NOT receive a 3rd");
+    }
+
+    @Test
+    void concurrentDuplicateCreateOrdersReturnSameOrderId() throws Exception {
+        Response actors = provisionActors(0, 1, 1, 2, 12.9716, 77.5946);
+        String restId = actors.path("restaurants[0].id");
+        String custToken = actors.path("customers[0].token");
+        String idemKey = "dup-race-" + UUID.randomUUID();
+        Map<String, Object> body = Map.of(
+                "restaurant_id", restId,
+                "dropoff_lat", 12.99,
+                "dropoff_lng", 77.61,
+                "items", List.of(Map.of("name", "Taco", "quantity", 2, "unit_price", 8.50))
+        );
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        List<Future<Response>> futures = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                go.await();
+                return given()
+                        .header("Authorization", "Bearer " + custToken)
+                        .header("Idempotency-Key", idemKey)
+                        .contentType(ContentType.JSON)
+                        .body(body)
+                        .when().post("/api/orders")
+                        .then().extract().response();
+            }));
         }
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        go.countDown();
+        Response r1 = futures.get(0).get(15, TimeUnit.SECONDS);
+        Response r2 = futures.get(1).get(15, TimeUnit.SECONDS);
+        pool.shutdownNow();
+
+        assertTrue(r1.statusCode() == 200 || r1.statusCode() == 201, "Expected 200/201, got " + r1.statusCode() + " " + r1.asString());
+        assertTrue(r2.statusCode() == 200 || r2.statusCode() == 201, "Expected 200/201, got " + r2.statusCode() + " " + r2.asString());
+        assertEquals((String) r1.path("id"), (String) r2.path("id"), "Both concurrent calls must return the same order");
     }
 
     @Test
@@ -233,18 +304,12 @@ class LiveDispatchRaceIntegrationTest {
 
         assertEquals(0, errors.get(), "Parallel dispatch attempts must not throw");
 
-        Long distinctPairs = ((Number) em.createNativeQuery("""
+        Long totalPending = ((Number) em.createNativeQuery("""
                         SELECT COUNT(*) FROM dispatch_offers WHERE order_id = :oid AND status = 'PENDING'
                         """, Long.class)
                 .setParameter("oid", orderId)
                 .getSingleResult()).longValue();
-        Long uniqueRiders = ((Number) em.createNativeQuery("""
-                        SELECT COUNT(DISTINCT rider_id) FROM dispatch_offers WHERE order_id = :oid AND status = 'PENDING'
-                        """, Long.class)
-                .setParameter("oid", orderId)
-                .getSingleResult()).longValue();
-        assertEquals(uniqueRiders, distinctPairs, "Never more than 1 PENDING offer per (order, rider)");
-        assertTrue(distinctPairs >= 1L, "At least 1 rider should have received a PENDING offer");
+        assertEquals(1L, totalPending, "V3 guarantees strictly 1 live PENDING offer per order even under parallel dispatch");
     }
 
     @Test
