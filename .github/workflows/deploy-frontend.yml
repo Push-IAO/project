@@ -6,6 +6,9 @@ on:
     paths:
       - "frontend/**"
       - ".github/workflows/deploy-frontend.yml"
+      - "*.md"
+      - "backend/README.md"
+      - "keepalive-worker/README.md"
   workflow_dispatch:
 
 permissions:
