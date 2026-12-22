@@ -9,7 +9,8 @@ import java.util.UUID;
  */
 public final class UuidV7 {
 
-    private static final SecureRandom RANDOM = new SecureRandom();
+    // Lazily created at runtime so Mandrel/GraalVM never embeds a SecureRandom seed in the image heap.
+    private static volatile SecureRandom random;
     private static final Object LOCK = new Object();
 
     private static long lastTimestampMs = -1L;
@@ -18,7 +19,22 @@ public final class UuidV7 {
     private UuidV7() {
     }
 
+    private static SecureRandom secureRandom() {
+        SecureRandom r = random;
+        if (r == null) {
+            synchronized (LOCK) {
+                r = random;
+                if (r == null) {
+                    r = new SecureRandom();
+                    random = r;
+                }
+            }
+        }
+        return r;
+    }
+
     public static UUID next() {
+        SecureRandom rng = secureRandom();
         long ts;
         int seq;
         synchronized (LOCK) {
@@ -32,13 +48,13 @@ public final class UuidV7 {
                 seq = sequence;
             } else {
                 lastTimestampMs = ts;
-                sequence = RANDOM.nextInt(1 << 12);
+                sequence = rng.nextInt(1 << 12);
                 seq = sequence;
             }
         }
 
         long msb = ((ts & 0xFFFFFFFFFFFFL) << 16) | (0x7000L) | (seq & 0x0FFFL);
-        long randLow = RANDOM.nextLong();
+        long randLow = rng.nextLong();
         long lsb = (randLow & 0x3FFFFFFFFFFFFFFFL) | 0x8000000000000000L;
         return new UUID(msb, lsb);
     }

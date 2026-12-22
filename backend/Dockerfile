@@ -1,9 +1,17 @@
-# Multi-stage Dockerfile for Quarkus 4 Native Image (GraalVM 25 / Mandrel) on Render
+# Multi-stage Dockerfile for Quarkus 4 Native Image (Mandrel 25 on UBI 10)
 # Note: Native compilation needs ~4-8 GB RAM. You can also build in GitHub Actions
 # and push the runner image for faster/free-tier Render deploys.
 
-FROM ghcr.io/graalvm/native-image-community:25 AS build
+FROM quay.io/quarkus/ubi10-quarkus-mandrel-builder-image:jdk-25 AS build
+USER root
 WORKDIR /build
+ENV LC_ALL=C
+
+# Ensure unzip is installed so mvnw fetches apache-maven-*-bin.zip matching distributionSha256Sum
+RUN if ! command -v unzip >/dev/null; then \
+        (command -v microdnf >/dev/null && microdnf install -y unzip && microdnf clean all) \
+        || (command -v dnf >/dev/null && dnf install -y unzip && dnf clean all); \
+    fi
 
 COPY mvnw pom.xml ./
 COPY .mvn .mvn

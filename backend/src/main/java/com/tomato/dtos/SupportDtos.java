@@ -3,6 +3,7 @@ package com.tomato.dtos;
 import com.tomato.entities.DelayReason;
 import com.tomato.entities.OrderStatus;
 import com.tomato.entities.PaymentStatus;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -45,6 +46,7 @@ public final class SupportDtos {
     ) {
     }
 
+    @RegisterForReflection
     public record OrderStatusToolResult(
             boolean found,
             String error,
@@ -65,6 +67,7 @@ public final class SupportDtos {
     ) {
     }
 
+    @RegisterForReflection
     public record LiveLocationToolResult(
             boolean found,
             String error,
@@ -80,6 +83,7 @@ public final class SupportDtos {
     ) {
     }
 
+    @RegisterForReflection
     public record OrderTimelineToolResult(
             boolean found,
             String error,

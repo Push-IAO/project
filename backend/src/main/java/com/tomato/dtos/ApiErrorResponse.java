@@ -1,8 +1,11 @@
 package com.tomato.dtos;
 
+import io.quarkus.runtime.annotations.RegisterForReflection;
+
 import java.time.Instant;
 import java.util.List;
 
+@RegisterForReflection
 public record ApiErrorResponse(
         String code,
         String message,

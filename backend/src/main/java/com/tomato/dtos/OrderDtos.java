@@ -3,6 +3,7 @@ package com.tomato.dtos;
 import com.tomato.entities.OrderStatus;
 import com.tomato.entities.PaymentStatus;
 import com.tomato.entities.Role;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
@@ -97,6 +98,7 @@ public final class OrderDtos {
     ) {
     }
 
+    @RegisterForReflection
     public record OrderTrackingEvent(
             String event,
             UUID order_id,

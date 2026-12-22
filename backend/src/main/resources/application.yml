@@ -28,6 +28,7 @@ quarkus:
       - -O3
       - -R:MaxHeapSize=256m
       - -R:MinHeapSize=64m
+      - --initialize-at-run-time=com.tomato.utils.UuidV7
 
   # PostgreSQL (Neon) — Agroal pool + pgjdbc batch rewriting & PgBouncer safety
   datasource:
