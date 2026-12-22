@@ -13,6 +13,14 @@ flowchart LR
     W["Cloudflare Worker Cron (*/10 min)"] -->|"GET /q/health/live"| API
 ```
 
+## Live Console Screenshots
+
+![Tomato Dispatch — Desktop Hero, Nocturnal Map & Live Order Inspector](./docs/screenshots/desktop-dispatch.png)
+
+| Interactive Guide & Proof Band | Built-In Documentation Library (`#/docs`) | Mobile View (`390px`) |
+| --- | --- | --- |
+| ![Interactive Guide and Metrics Band](./docs/screenshots/desktop-guide-metrics.png) | ![Built-In Documentation Library](./docs/screenshots/desktop-docs.png) | ![Mobile Dispatch View](./docs/screenshots/mobile-dispatch.png) |
+
 ## Project Structure
 
 ```text

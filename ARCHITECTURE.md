@@ -8,7 +8,7 @@ For the chronological log of backend bugs fixed and unique engineering trade-off
 
 ## 1. System Overview & Deployment Topology
 
-The system is intentionally split into a **static SolidJS frontend** (planned, hosted on GitHub Pages via GitHub Actions) and a **single deployable Quarkus 4 native backend** running on Render Free (`0.1 vCPU`, `512 MB` RAM), backed by managed serverless PostgreSQL (Neon), managed Valkey 8.1 (Render Key Value Free), Google Gemini via LangChain4j, and a Cloudflare Worker cron keep-alive.
+The system is intentionally split into a **static SolidJS + Tailwind CSS frontend** (live on GitHub Pages via GitHub Actions at https://push-iao.github.io/project/) and a **single deployable Quarkus 4 native backend** running on Render Free (`0.1 vCPU`, `512 MB` RAM), backed by managed serverless PostgreSQL (Neon), managed Valkey 8.1 (Render Key Value Free), Google Gemini via LangChain4j, and a Cloudflare Worker cron keep-alive.
 
 ```mermaid
 flowchart LR
