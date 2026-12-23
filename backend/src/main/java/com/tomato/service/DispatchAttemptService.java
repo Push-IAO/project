@@ -46,8 +46,6 @@ import java.util.UUID;
 public class DispatchAttemptService {
 
     private static final Logger LOG = Logger.getLogger(DispatchAttemptService.class);
-    private static final int TRIED_SET_TTL_SECONDS = 7_200;
-    private static final int MAX_CANDIDATES_PER_RADIUS = 20;
 
     private record CandidateRef(UUID riderId, String rawRiderId, double distanceKm) {
     }
@@ -103,6 +101,8 @@ public class DispatchAttemptService {
         long nowMs = now.toEpochMilli();
         long cutoffMs = nowMs - (config.dispatch().riderOfflineSeconds() * 1000L);
         int offerTtlSec = config.dispatch().offerTtlSeconds();
+        int maxCandidates = Math.max(1, config.dispatch().maxCandidatesPerRadius());
+        int triedTtlSec = Math.max(offerTtlSec, config.dispatch().triedTtlSeconds());
 
         BigDecimal surgeMultiplier = surgeService.currentMultiplier(order.pickupLat(), order.pickupLng());
         Set<String> tried = redis.set(String.class).smembers(RedisKeys.dispatchTried(orderId));
@@ -116,7 +116,7 @@ public class DispatchAttemptService {
                             .byRadius(radiusKm, GeoUnit.KM)
                             .ascending()
                             .withDistance()
-                            .count(MAX_CANDIDATES_PER_RADIUS)
+                            .count(maxCandidates)
             );
             if (geoCandidates == null || geoCandidates.isEmpty()) {
                 continue;
@@ -224,7 +224,7 @@ public class DispatchAttemptService {
                                 Long.toString(offerExpiresAtMs),
                                 deadlineMember,
                                 Integer.toString(offerTtlSec),
-                                Integer.toString(TRIED_SET_TTL_SECONDS),
+                                Integer.toString(triedTtlSec),
                                 offerId.toString()
                         )
                 );

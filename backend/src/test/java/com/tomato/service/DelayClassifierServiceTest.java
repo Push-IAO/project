@@ -161,6 +161,10 @@ class DelayClassifierServiceTest {
                     @Override public int workerConcurrency() { return 4; }
                     @Override public long streamMaxLen() { return 10_000; }
                     @Override public long dlqMaxLen() { return 2_000; }
+                    @Override public int maxCandidatesPerRadius() { return 200; }
+                    @Override public int triedTtlSeconds() { return 300; }
+                    @Override public int reconcileStuckAfterSeconds() { return 20; }
+                    @Override public int reconcileBatchSize() { return 50; }
                 };
             }
         };

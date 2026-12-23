@@ -116,7 +116,8 @@ smallrye:
 # Tomato application settings
 tomato:
   jwt:
-    secret: ${JWT_SECRET:change-me-in-production-min-32-chars}
+    # No default secret in production; must be supplied via JWT_SECRET (>= 32 bytes).
+    secret: ${JWT_SECRET:}
     issuer: ${JWT_ISSUER:https://tomato.local}
     ttl-seconds: ${JWT_TTL_SECONDS:86400}
   payments:
@@ -140,6 +141,10 @@ tomato:
     worker-concurrency: ${DISPATCH_WORKER_CONCURRENCY:4}
     stream-max-len: ${DISPATCH_STREAM_MAXLEN:10000}
     dlq-max-len: ${DISPATCH_DLQ_MAXLEN:2000}
+    max-candidates-per-radius: ${DISPATCH_MAX_CANDIDATES_PER_RADIUS:200}
+    tried-ttl-seconds: ${DISPATCH_TRIED_TTL_SECONDS:300}
+    reconcile-stuck-after-seconds: ${DISPATCH_RECONCILE_STUCK_AFTER_SECONDS:20}
+    reconcile-batch-size: ${DISPATCH_RECONCILE_BATCH_SIZE:50}
   batching:
     enabled: ${BATCHING_ENABLED:true}
     max-pickup-detour-km: ${BATCHING_MAX_PICKUP_DETOUR_KM:1.5}
@@ -167,6 +172,11 @@ tomato:
     failure-threshold: ${AI_FAILURE_THRESHOLD:3}
     cooldown-seconds: ${AI_COOLDOWN_SECONDS:60}
 
+"%dev":
+  tomato:
+    jwt:
+      secret: ${JWT_SECRET:dev-only-jwt-secret-change-locally-min-32-chars}
+
 "%test":
   quarkus:
     datasource:
@@ -176,6 +186,8 @@ tomato:
     scheduler:
       enabled: false
   tomato:
+    jwt:
+      secret: ${JWT_SECRET:test-only-jwt-secret-for-unit-tests-32-bytes}
     dispatch:
       worker-enabled: false
     rate-limit:

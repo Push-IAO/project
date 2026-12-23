@@ -222,6 +222,29 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
         return updated == 1;
     }
 
+    // Reconciler query: finds READY orders stranded with no rider and no unexpired PENDING offer.
+    public List<UUID> findStuckReadyOrderIds(Instant readyBefore, Instant now, int limit) {
+        return getEntityManager().createNativeQuery("""
+                        SELECT o.id
+                        FROM orders o
+                        WHERE o.status = 'READY'
+                          AND o.rider_id IS NULL
+                          AND COALESCE(o.ready_at, o.updated_at) <= :readyBefore
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dispatch_offers d
+                              WHERE d.order_id = o.id
+                                AND d.status = 'PENDING'
+                                AND d.expires_at > :now
+                          )
+                        ORDER BY COALESCE(o.ready_at, o.updated_at) ASC
+                        LIMIT :lim
+                        """, UUID.class)
+                .setParameter("readyBefore", Timestamp.from(readyBefore))
+                .setParameter("now", Timestamp.from(now))
+                .setParameter("lim", Math.max(1, limit))
+                .getResultList();
+    }
+
     private static Instant toInstant(Object value) {
         if (value == null) {
             return null;

@@ -74,6 +74,14 @@ public interface TomatoConfig {
         long streamMaxLen();
         @WithDefault("2000")
         long dlqMaxLen();
+        @WithDefault("200")
+        int maxCandidatesPerRadius();
+        @WithDefault("300")
+        int triedTtlSeconds();
+        @WithDefault("20")
+        int reconcileStuckAfterSeconds();
+        @WithDefault("50")
+        int reconcileBatchSize();
     }
 
     interface BatchingConfig {

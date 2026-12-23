@@ -3,7 +3,10 @@ package com.tomato.service;
 import com.tomato.config.RedisKeys;
 import com.tomato.config.TomatoConfig;
 import com.tomato.repositories.DispatchOfferRepository;
+import com.tomato.repositories.DispatchOfferRepository.ExpiredOfferRef;
+import com.tomato.repositories.OrderRepository;
 import com.tomato.utils.ParseUtils;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.sortedset.ScoreRange;
 import io.quarkus.redis.datasource.stream.StreamMessage;
@@ -14,7 +17,6 @@ import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
-import jakarta.transaction.Transactional;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
@@ -60,6 +62,9 @@ public class DispatchWorkerService {
 
     @Inject
     DispatchOfferRepository offerRepository;
+
+    @Inject
+    OrderRepository orderRepository;
 
     void onStart(@Observes StartupEvent event) {
         if (!config.dispatch().workerEnabled()) {
@@ -169,7 +174,6 @@ public class DispatchWorkerService {
     }
 
     @Scheduled(every = "1s")
-    @Transactional
     public void sweepExpiredOffersAndRetries() {
         if (!config.dispatch().workerEnabled() || !running.get()) {
             return;
@@ -177,6 +181,62 @@ public class DispatchWorkerService {
         long nowMs = System.currentTimeMillis();
         promoteDueRetries(nowMs);
         expireDueOffers(nowMs);
+    }
+
+    /**
+     * Self-healing DB reconciler:
+     * 1) Expires any PENDING offers past expires_at even if Redis lost their deadline.
+     * 2) Rescues READY orders stranded in DLQ or unacked stream PELs, clearing dispatch:tried so
+     *    previously busy/expired riders become eligible again.
+     */
+    @Scheduled(every = "15s")
+    public void reconcileStuckOrdersAndOffers() {
+        if (!config.dispatch().workerEnabled() || !running.get()) {
+            return;
+        }
+        reconcileOnce(Instant.now());
+    }
+
+    void reconcileOnce(Instant now) {
+        int batchSize = Math.max(1, config.dispatch().reconcileBatchSize());
+        int stuckAfterSec = Math.max(5, config.dispatch().reconcileStuckAfterSeconds());
+
+        List<ExpiredOfferRef> staleExpired;
+        try {
+            staleExpired = persistStaleExpiredOffers(now, batchSize * 2);
+        } catch (RuntimeException e) {
+            if (running.get() && !isShutdownError(e)) {
+                LOG.warnf("Stale offer reconciliation failed: %s", e.getMessage());
+            }
+            staleExpired = List.of();
+        }
+        for (ExpiredOfferRef ref : staleExpired) {
+            cleanupOfferRedisKeys(ref.offerId(), ref.orderId(), ref.riderId());
+        }
+
+        List<UUID> stuckOrders;
+        try {
+            stuckOrders = loadStuckReadyOrderIds(now.minusSeconds(stuckAfterSec), now, batchSize);
+        } catch (RuntimeException e) {
+            if (running.get() && !isShutdownError(e)) {
+                LOG.warnf("Stuck order reconciliation failed: %s", e.getMessage());
+            }
+            return;
+        }
+
+        int requeued = 0;
+        for (UUID orderId : stuckOrders) {
+            if (redis.key(String.class).exists(RedisKeys.dispatchAssigned(orderId))) {
+                continue;
+            }
+            redis.key(String.class).del(RedisKeys.dispatchTried(orderId));
+            queueService.enqueueOrder(orderId, 1);
+            requeued++;
+        }
+        if (!staleExpired.isEmpty() || requeued > 0) {
+            LOG.infof("Reconciled dispatch state: expired=%d stale offer(s), re-queued=%d stuck READY order(s)",
+                    staleExpired.size(), requeued);
+        }
     }
 
     private void promoteDueRetries(long nowMs) {
@@ -212,7 +272,7 @@ public class DispatchWorkerService {
         }
     }
 
-    private void expireDueOffers(long nowMs) {
+    void expireDueOffers(long nowMs) {
         List<String> due;
         try {
             due = redis.sortedSet(String.class)
@@ -227,27 +287,25 @@ public class DispatchWorkerService {
             return;
         }
 
+        record DueEntry(String member, UUID offerId, UUID orderId, UUID riderId) {
+        }
+        List<DueEntry> validEntries = new ArrayList<>(due.size());
         List<UUID> expiredOfferIds = new ArrayList<>(due.size());
-        List<String> offerKeysToDelete = new ArrayList<>(due.size());
-        Set<UUID> ordersToRetry = new HashSet<>();
 
         for (String member : due) {
-            if (redis.sortedSet(String.class).zrem(RedisKeys.DISPATCH_OFFER_DEADLINES, member) == 0) {
-                continue;
-            }
             String[] parts = member.split(":");
             if (parts.length != 3) {
+                redis.sortedSet(String.class).zrem(RedisKeys.DISPATCH_OFFER_DEADLINES, member);
                 continue;
             }
             try {
                 UUID offerId = UUID.fromString(parts[0]);
                 UUID orderId = UUID.fromString(parts[1]);
                 UUID riderId = UUID.fromString(parts[2]);
+                validEntries.add(new DueEntry(member, offerId, orderId, riderId));
                 expiredOfferIds.add(offerId);
-                offerKeysToDelete.add(RedisKeys.dispatchOffer(offerId));
-                ordersToRetry.add(orderId);
-                redis.set(String.class).srem(RedisKeys.riderPendingOffers(riderId), offerId.toString());
             } catch (IllegalArgumentException ignored) {
+                redis.sortedSet(String.class).zrem(RedisKeys.DISPATCH_OFFER_DEADLINES, member);
             }
         }
 
@@ -255,17 +313,59 @@ public class DispatchWorkerService {
             return;
         }
 
-        redis.key(String.class).del(offerKeysToDelete.toArray(new String[0]));
-
-        int updated = offerRepository.batchExpireOffers(expiredOfferIds, Instant.ofEpochMilli(nowMs));
-        if (updated > 0) {
-            LOG.infof("Expired %d dispatch offer(s); re-enqueueing %d order(s)", updated, ordersToRetry.size());
+        // Persist DB expiration FIRST so a transient DB error leaves Redis deadlines intact for retry.
+        int updated;
+        try {
+            updated = persistExpiredOffers(expiredOfferIds, Instant.ofEpochMilli(nowMs));
+        } catch (RuntimeException e) {
+            if (running.get() && !isShutdownError(e)) {
+                LOG.warnf("Offer expiry DB update failed; keeping %d deadline(s) in Redis for retry: %s",
+                        expiredOfferIds.size(), e.getMessage());
+            }
+            return;
         }
-        for (UUID orderId : ordersToRetry) {
+
+        List<String> offerKeysToDelete = new ArrayList<>(validEntries.size());
+        Set<UUID> claimedOrdersToRetry = new HashSet<>();
+        for (DueEntry entry : validEntries) {
+            if (redis.sortedSet(String.class).zrem(RedisKeys.DISPATCH_OFFER_DEADLINES, entry.member()) == 0) {
+                continue;
+            }
+            offerKeysToDelete.add(RedisKeys.dispatchOffer(entry.offerId()));
+            redis.set(String.class).srem(RedisKeys.riderPendingOffers(entry.riderId()), entry.offerId().toString());
+            claimedOrdersToRetry.add(entry.orderId());
+        }
+        if (!offerKeysToDelete.isEmpty()) {
+            redis.key(String.class).del(offerKeysToDelete.toArray(new String[0]));
+        }
+
+        if (updated > 0) {
+            LOG.infof("Expired %d dispatch offer(s); re-enqueueing %d order(s)", updated, claimedOrdersToRetry.size());
+        }
+        for (UUID orderId : claimedOrdersToRetry) {
             if (!redis.key(String.class).exists(RedisKeys.dispatchAssigned(orderId))) {
                 queueService.enqueueOrder(orderId, 1);
             }
         }
+    }
+
+    int persistExpiredOffers(List<UUID> offerIds, Instant now) {
+        return QuarkusTransaction.requiringNew().call(() -> offerRepository.batchExpireOffers(offerIds, now));
+    }
+
+    List<ExpiredOfferRef> persistStaleExpiredOffers(Instant now, int limit) {
+        return QuarkusTransaction.requiringNew().call(() -> offerRepository.expireStalePendingOffersReturningRefs(now, limit));
+    }
+
+    List<UUID> loadStuckReadyOrderIds(Instant readyBefore, Instant now, int limit) {
+        return QuarkusTransaction.requiringNew().call(() -> orderRepository.findStuckReadyOrderIds(readyBefore, now, limit));
+    }
+
+    private void cleanupOfferRedisKeys(UUID offerId, UUID orderId, UUID riderId) {
+        String member = RedisKeys.offerDeadlineMember(offerId, orderId, riderId);
+        redis.sortedSet(String.class).zrem(RedisKeys.DISPATCH_OFFER_DEADLINES, member);
+        redis.key(String.class).del(RedisKeys.dispatchOffer(offerId));
+        redis.set(String.class).srem(RedisKeys.riderPendingOffers(riderId), offerId.toString());
     }
 
     private void ack(String messageId) {

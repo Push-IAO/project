@@ -139,6 +139,9 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .toList();
     }
 
+    public record ExpiredOfferRef(UUID offerId, UUID orderId, UUID riderId) {
+    }
+
     // Batch expire timed-out offers in one UPDATE statement.
     public int batchExpireOffers(Collection<UUID> offerIds, Instant now) {
         if (offerIds == null || offerIds.isEmpty()) {
@@ -153,6 +156,30 @@ public class DispatchOfferRepository implements PanacheRepositoryBase<DispatchOf
                 .setParameter("now", now)
                 .setParameter("ids", offerIds)
                 .execute();
+    }
+
+    // Reconciler safety net: expires PENDING offers whose expires_at passed even if Redis lost their deadline.
+    public List<ExpiredOfferRef> expireStalePendingOffersReturningRefs(Instant now, int limit) {
+        List<Object[]> rows = getEntityManager().createNativeQuery("""
+                        WITH stale AS (
+                            SELECT id FROM dispatch_offers
+                            WHERE status = 'PENDING' AND expires_at <= :now
+                            ORDER BY expires_at ASC
+                            LIMIT :lim
+                            FOR UPDATE SKIP LOCKED
+                        )
+                        UPDATE dispatch_offers d
+                        SET status = 'EXPIRED', responded_at = :now
+                        FROM stale
+                        WHERE d.id = stale.id
+                        RETURNING d.id, d.order_id, d.rider_id
+                        """, Object[].class)
+                .setParameter("now", Timestamp.from(now))
+                .setParameter("lim", Math.max(1, limit))
+                .getResultList();
+        return rows.stream()
+                .map(r -> new ExpiredOfferRef((UUID) r[0], (UUID) r[1], (UUID) r[2]))
+                .toList();
     }
 
     // Single aggregate query powering ops delay classification and AI support tool.

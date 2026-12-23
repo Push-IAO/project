@@ -22,14 +22,22 @@ import java.util.Set;
 public class JwtSecurityConfig {
 
     private static final int MIN_SECRET_BYTES = 32;
+    private static final String LEGACY_PLACEHOLDER_SECRET = "change-me-in-production-min-32-chars";
 
     @Inject
     TomatoConfig config;
 
     public SecretKey signingKey() {
-        byte[] keyBytes = config.jwt().secret().getBytes(StandardCharsets.UTF_8);
+        String rawSecret = config.jwt().secret();
+        if (rawSecret == null || rawSecret.isBlank()) {
+            throw new IllegalStateException("JWT_SECRET (tomato.jwt.secret) must be explicitly configured in production");
+        }
+        if (LEGACY_PLACEHOLDER_SECRET.equals(rawSecret.trim())) {
+            throw new IllegalStateException("JWT_SECRET (tomato.jwt.secret) must not use the public placeholder value");
+        }
+        byte[] keyBytes = rawSecret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < MIN_SECRET_BYTES) {
-            throw new IllegalStateException("tomato.jwt.secret must be at least 32 bytes for HS256");
+            throw new IllegalStateException("JWT_SECRET (tomato.jwt.secret) must be at least 32 bytes for HS256");
         }
         return new SecretKeySpec(keyBytes, "HmacSHA256");
     }

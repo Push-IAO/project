@@ -59,6 +59,12 @@ class ConfigAndEntitiesTest {
         JwtSecurityConfig tooShort = new JwtSecurityConfig();
         tooShort.config = tomatoConfig("too-short", "https://tomato.test");
         assertThrows(IllegalStateException.class, tooShort::signingKey);
+
+        for (String bad : new String[]{"", "   ", "change-me-in-production-min-32-chars"}) {
+            JwtSecurityConfig invalid = new JwtSecurityConfig();
+            invalid.config = tomatoConfig(bad, "https://tomato.test");
+            assertThrows(IllegalStateException.class, invalid::signingKey, "Expected rejection for: " + bad);
+        }
     }
 
     @Test
