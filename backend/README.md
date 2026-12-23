@@ -55,6 +55,9 @@ src/main/java/com/tomato/
 | `REDIS_MAX_POOL_SIZE` | `12` | Safe for Render Key Value Free (`50` max connections, incl. rolling deploys) |
 | `DISPATCH_WORKER_CONCURRENCY` | `4` | Bounded virtual-thread dispatch workers |
 | `DISPATCH_STREAM_MAXLEN` / `DISPATCH_DLQ_MAXLEN` | `10000` / `2000` | Approximate `MAXLEN ~` cap keeping `25 MB` `noeviction` Valkey bounded |
+| `DISPATCH_MAX_CANDIDATES_PER_RADIUS` / `DISPATCH_TRIED_TTL_SECONDS` | `200` / `300` | Max riders scanned per radius (via chunked 1-RTT Lua) and `dispatch:tried` TTL |
+| `DISPATCH_RECONCILE_STUCK_AFTER_SECONDS` / `DISPATCH_RECONCILE_BATCH_SIZE` | `20` / `50` | `15s` DB reconciler threshold & batch limit rescuing DLQ/PEL/stale offers |
+| `JWT_SECRET` | *(required in prod)* | HS256 signing key (`>= 32` bytes); startup rejects blank/placeholder values outside `%dev`/`%test` |
 | `EVAL_MODE_ENABLED` | `false` | Enables `POST /api/eval/actors` |
 | `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC-SHA256 webhook verification secret |
 | `RATE_LIMIT_ENABLED` | `true` | Atomic Lua Redis rate limiter (`orders=30` / `500` in eval `.env`, `location=60`, `default=300`; offer polling/accept/decline exempt) |

@@ -181,7 +181,8 @@ sequenceDiagram
 ```
 
 - Runs on a **bounded virtual-thread executor** (`DISPATCH_WORKER_CONCURRENCY=4` + `Semaphore`) with clean `ShutdownEvent` draining so Hibernate never closes `EntityManagerFactory` mid-attempt.
-- Offers expire after `30s` (`DISPATCH_OFFER_TTL_SECONDS=30`). Unaccepted/declined orders re-enter `dispatch:retry_queue` (ZSET) and then `dispatch:orders`, expanding across `3, 6, 10, 20 km` up to `DISPATCH_MAX_ATTEMPTS=10` before landing in `dispatch:dlq`.
+- Offers expire after `30s` (`DISPATCH_OFFER_TTL_SECONDS=30`). The `1s` sweeper commits DB `EXPIRED` updates **before** removing Redis deadlines (safe retry on DB errors). Unaccepted/declined orders re-enter `dispatch:retry_queue` (ZSET) and then `dispatch:orders`, expanding across `3, 6, 10, 20 km` (scanning up to `DISPATCH_MAX_CANDIDATES_PER_RADIUS=200` riders per radius, `DISPATCH_TRIED_TTL_SECONDS=300`) up to `DISPATCH_MAX_ATTEMPTS=10` before landing in `dispatch:dlq`.
+- A DB-backed **`@Scheduled(every = "15s")` reconciler** (`reconcileStuckOrdersAndOffers`) self-heals stranded state: expires any `PENDING` offer whose `expires_at <= now` (`FOR UPDATE SKIP LOCKED`) and cleans Redis, then finds `READY` orders with `rider_id IS NULL` and no live offer older than `20s` (covering DLQ'd orders and crashed-consumer PEL entries), clears `dispatch:tried:{orderId}`, and re-enqueues them.
 
 ### 4.3 Five-Layer Double-Booking & Over-Capacity Defense
 
