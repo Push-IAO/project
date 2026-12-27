@@ -50,7 +50,7 @@ export const DOCS: DocEntry[] = [
     title: 'Backend Decisions & Fixes',
     group: 'Engineering',
     sourcePath: 'BACKEND_DECISIONS.md',
-    summary: 'Chronological log of all 18 backend issues, fixes, and unique design choices.',
+    summary: 'Chronological log of all 23 backend issues, fixes, and unique design choices.',
     content: decisionsRaw,
   },
   {
@@ -58,7 +58,7 @@ export const DOCS: DocEntry[] = [
     title: 'Live Metrics & Benchmarks',
     group: 'Engineering',
     sourcePath: 'METRICS.md',
-    summary: 'Verified 200/100, native 50/50, 19/19 live suite, and 300/100 load results.',
+    summary: 'Verified 100/100–1,200/100 live Render ramp (7,800 orders, 0 errors), native footprint & tests.',
     content: metricsRaw,
   },
   {

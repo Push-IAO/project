@@ -11,6 +11,7 @@ node_modules
 dist
 dist-ssr
 src/generated-docs
+public/docs
 .taste-skill
 *.local
 

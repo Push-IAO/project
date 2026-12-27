@@ -7,6 +7,7 @@ on:
       - "frontend/**"
       - ".github/workflows/deploy-frontend.yml"
       - "*.md"
+      - "docs/**"
       - "backend/README.md"
       - "keepalive-worker/README.md"
   workflow_dispatch:

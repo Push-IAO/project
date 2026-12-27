@@ -32,9 +32,10 @@ export function DocsView() {
   const renderedHtml = createMemo(() => {
     const doc = currentDoc()
     const rawHtml = marked.parse(doc.content, { async: false }) as string
-    return DOMPurify.sanitize(rawHtml, {
-      ADD_ATTR: ['target', 'rel', 'class'],
+    const sanitized = DOMPurify.sanitize(rawHtml, {
+      ADD_ATTR: ['target', 'rel', 'class', 'loading', 'decoding'],
     })
+    return sanitized
   })
 
   // Render Mermaid diagrams lazily only when the active doc contains them, and attach copy buttons.
@@ -44,6 +45,26 @@ export function DocsView() {
       const container = articleRef
       if (!container) return
       let cancelled = false
+
+      // Rewrite relative ./docs/* image paths to same-origin BASE_URL with async lazy loading.
+      const basePrefix = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')
+      const imgs = Array.from(container.querySelectorAll('img'))
+      for (const img of imgs) {
+        const rawSrc = img.getAttribute('src') ?? ''
+        const docsMatch = rawSrc.match(/^(?:\.\/|\.\.\/)*docs\/(.+)$/)
+        if (docsMatch) {
+          img.src = `${basePrefix}docs/${docsMatch[1]}`
+        }
+        img.loading = 'lazy'
+        img.decoding = 'async'
+        img.classList.add('rounded-xl', 'border', 'border-line', 'bg-sand/40', 'max-w-full', 'h-auto', 'cursor-zoom-in')
+        if (!img.dataset.boundZoom) {
+          img.dataset.boundZoom = '1'
+          img.addEventListener('click', () => {
+            window.open(img.src, '_blank', 'noreferrer')
+          })
+        }
+      }
 
       // Attach copy buttons to standard code blocks.
       const pres = Array.from(container.querySelectorAll('pre'))
