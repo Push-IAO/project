@@ -274,16 +274,150 @@ flowchart LR
 
 | Table | Key Columns & Constraints |
 | --- | --- |
-| `actors` | `id` (PK), `email` (UK), `role` |
+| `actors` | `id` (PK), `email` (UK), `role` (`CUSTOMER`/`RESTAURANT`/`RIDER`/`ADMIN`) |
 | `restaurants` | `id` (PK/FK → `actors`), `name`, `lat`, `lng` |
-| `riders` | `id` (PK/FK → `actors`), `capacity`, `active_orders` (`CHECK 0..capacity`), `online`, `version` |
-| `orders` | `id` (PK), `customer_id`, `restaurant_id`, `rider_id` (nullable), `status`, `payment_status`, `total`, `batch_group_id`, `surge_multiplier`, `version` |
-| `order_items` | `id` (PK), `order_id` (FK → `orders`) |
-| `order_status_history` | `id` (PK), `order_id` (FK → `orders`), `from_status`, `to_status` |
-| `dispatch_offers` | `id` (PK), `order_id` (FK), `rider_id` (FK), `status`, `expires_at`, `batch_group_id`, `route_detour_km`, `surge_multiplier`, partial UKs (`V1` accepted, `V1` pair, `V3` pending order) |
-| `payment_events` | `id` (PK), `event_id` (UK), `order_id` (FK), `status` |
-| `idempotency_keys` | `id` (PK), `actor_id`, `idempotency_key`, `request_hash`, `order_id` (FK) |
-| `delay_classifications` | `id` (PK), `order_id` (FK → `orders`) |
+| `riders` | `id` (PK/FK → `actors`), `capacity` (`> 0`), `active_orders` (`CHECK 0..capacity`), `online`, `last_lat`, `last_lng`, `last_seen_at`, `version` |
+| `orders` | `id` (PK), `customer_id`, `restaurant_id`, `rider_id` (nullable), `status`, `payment_status`, `total`, pickup/dropoff coords, timestamps, `batch_group_id`, `surge_multiplier`, `version` |
+| `order_items` | `id` (PK), `order_id` (FK → `orders`), `name`, `quantity`, `unit_price`, `line_total` |
+| `order_status_history` | `id` (PK), `order_id` (FK → `orders`), `from_status`, `to_status`, `actor_id`, `actor_role`, `reason`, `created_at` |
+| `dispatch_offers` | `id` (PK), `order_id` (FK), `rider_id` (FK), `status`, `distance_km`, `expires_at`, `batch_group_id`, `route_detour_km`, `surge_multiplier`, partial UKs (`V1` accepted, `V1` pair, `V3` pending order) |
+| `idempotency_keys` | `id` (PK), `actor_id`, `idempotency_key` (UK pair), `request_hash`, `order_id` (FK), `created_at` |
+| `payment_events` | `id` (PK), `event_id` (UK), `event_type`, `order_id` (FK), `amount`, `signature_timestamp`, `payload_json`, `status`, `processed_at` |
+| `delay_classifications` | `id` (PK), `order_id` (UK/FK → `orders`), `reason_code`, `explanation`, `minutes_delayed`, `classified_at` |
+
+#### Full Column-Level Schema (`V1` + `V2` + `V3`)
+
+Source files: [V1__init_schema.sql](./backend/src/main/resources/db/migration/V1__init_schema.sql) · [V2__bonus_batching_and_surge.sql](./backend/src/main/resources/db/migration/V2__bonus_batching_and_surge.sql) · [V3__unique_pending_offer_per_order.sql](./backend/src/main/resources/db/migration/V3__unique_pending_offer_per_order.sql)
+
+```sql
+-- 1. actors
+id            UUID PRIMARY KEY
+email         VARCHAR(255) UNIQUE
+password_hash VARCHAR(255)
+role          VARCHAR(32) NOT NULL CHECK (role IN ('CUSTOMER', 'RESTAURANT', 'RIDER', 'ADMIN'))
+display_name  VARCHAR(255) NOT NULL
+created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+
+-- 2. restaurants
+id         UUID PRIMARY KEY REFERENCES actors (id) ON DELETE CASCADE
+name       VARCHAR(255) NOT NULL
+lat        DOUBLE PRECISION NOT NULL CHECK (lat BETWEEN -90 AND 90)
+lng        DOUBLE PRECISION NOT NULL CHECK (lng BETWEEN -180 AND 180)
+created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+
+-- 3. riders
+id            UUID PRIMARY KEY REFERENCES actors (id) ON DELETE CASCADE
+capacity      INT NOT NULL CHECK (capacity > 0)
+active_orders INT NOT NULL DEFAULT 0 CHECK (active_orders >= 0 AND active_orders <= capacity)
+online        BOOLEAN NOT NULL DEFAULT FALSE
+last_lat      DOUBLE PRECISION
+last_lng      DOUBLE PRECISION
+last_seen_at  TIMESTAMPTZ
+version       BIGINT NOT NULL DEFAULT 0
+
+-- 4. orders (incl. V2 batching & surge columns)
+id               UUID PRIMARY KEY
+customer_id      UUID NOT NULL REFERENCES actors (id)
+restaurant_id    UUID NOT NULL REFERENCES restaurants (id)
+rider_id         UUID REFERENCES riders (id)
+status           VARCHAR(32) NOT NULL CHECK (status IN ('PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'))
+payment_status   VARCHAR(32) NOT NULL DEFAULT 'PENDING' CHECK (payment_status IN ('PENDING', 'SUCCEEDED', 'FAILED'))
+total            NUMERIC(12, 2) NOT NULL CHECK (total >= 0)
+pickup_lat       DOUBLE PRECISION NOT NULL CHECK (pickup_lat BETWEEN -90 AND 90)
+pickup_lng       DOUBLE PRECISION NOT NULL CHECK (pickup_lng BETWEEN -180 AND 180)
+dropoff_lat      DOUBLE PRECISION NOT NULL CHECK (dropoff_lat BETWEEN -90 AND 90)
+dropoff_lng      DOUBLE PRECISION NOT NULL CHECK (dropoff_lng BETWEEN -180 AND 180)
+cancel_reason    TEXT
+placed_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+paid_at          TIMESTAMPTZ
+accepted_at      TIMESTAMPTZ
+ready_at         TIMESTAMPTZ
+assigned_at      TIMESTAMPTZ
+picked_up_at     TIMESTAMPTZ
+delivered_at     TIMESTAMPTZ
+cancelled_at     TIMESTAMPTZ
+updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+version          BIGINT NOT NULL DEFAULT 0
+batch_group_id   UUID                                      -- V2
+surge_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00       -- V2
+
+-- 5. order_items
+id         UUID PRIMARY KEY
+order_id   UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE
+name       VARCHAR(255) NOT NULL
+quantity   INT NOT NULL CHECK (quantity > 0)
+unit_price NUMERIC(12, 2) NOT NULL CHECK (unit_price >= 0)
+line_total NUMERIC(12, 2) NOT NULL CHECK (line_total >= 0)
+
+-- 6. order_status_history
+id          UUID PRIMARY KEY
+order_id    UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE
+from_status VARCHAR(32)
+to_status   VARCHAR(32) NOT NULL CHECK (to_status IN ('PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'))
+actor_id    UUID
+actor_role  VARCHAR(32)
+reason      TEXT
+created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+
+-- 7. dispatch_offers (incl. V2 batching & surge columns)
+id               UUID PRIMARY KEY
+order_id         UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE
+rider_id         UUID NOT NULL REFERENCES riders (id)
+status           VARCHAR(32) NOT NULL CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'CANCELLED'))
+distance_km      DOUBLE PRECISION NOT NULL DEFAULT 0
+expires_at       TIMESTAMPTZ NOT NULL
+created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+responded_at     TIMESTAMPTZ
+batch_group_id   UUID                                      -- V2
+route_detour_km  DOUBLE PRECISION NOT NULL DEFAULT 0       -- V2
+surge_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00       -- V2
+
+-- 8. idempotency_keys
+id              UUID PRIMARY KEY
+actor_id        UUID NOT NULL
+idempotency_key VARCHAR(255) NOT NULL
+request_hash    CHAR(64) NOT NULL
+order_id        UUID NOT NULL REFERENCES orders (id) ON DELETE CASCADE
+created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+UNIQUE (actor_id, idempotency_key)
+
+-- 9. payment_events
+id                  UUID PRIMARY KEY
+event_id            VARCHAR(255) NOT NULL UNIQUE
+event_type          VARCHAR(128) NOT NULL
+order_id            UUID REFERENCES orders (id) ON DELETE SET NULL
+amount              NUMERIC(12, 2)
+signature_timestamp BIGINT NOT NULL
+payload_json        TEXT NOT NULL
+status              VARCHAR(32) NOT NULL
+processed_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+
+-- 10. delay_classifications
+id              UUID PRIMARY KEY
+order_id        UUID NOT NULL UNIQUE REFERENCES orders (id) ON DELETE CASCADE
+reason_code     VARCHAR(64) NOT NULL
+explanation     TEXT NOT NULL
+minutes_delayed DOUBLE PRECISION NOT NULL DEFAULT 0
+classified_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+```
+
+#### Indexes & Concurrency Invariants
+
+| Index | Table | Columns / Filter | Purpose |
+| --- | --- | --- | --- |
+| `uq_dispatch_offer_pending_order` (`V3`) | `dispatch_offers` | `(order_id) WHERE status = 'PENDING'` | At most **1 live pending offer per order** under parallel workers |
+| `uq_dispatch_offer_accepted_order` (`V1`) | `dispatch_offers` | `(order_id) WHERE status = 'ACCEPTED'` | Physically prevents **double assignment** |
+| `uq_dispatch_offer_pending_pair` (`V1`) | `dispatch_offers` | `(order_id, rider_id) WHERE status = 'PENDING'` | No duplicate pending offers to the same rider |
+| `idx_dispatch_offers_rider_pending` | `dispatch_offers` | `(rider_id, status, expires_at)` | Fast rider offer inbox lookup |
+| `idx_dispatch_offers_order_status` | `dispatch_offers` | `(order_id, status)` | Fast offer stats & sibling cancellation |
+| `idx_orders_status_placed` | `orders` | `(status, placed_at)` | Ops queries & reconciler support |
+| `idx_orders_rider_status` | `orders` | `(rider_id, status) WHERE rider_id IS NOT NULL` | Active orders per rider |
+| `idx_orders_customer_placed` | `orders` | `(customer_id, placed_at DESC)` | Customer order history |
+| `idx_orders_restaurant_status` | `orders` | `(restaurant_id, status)` | Restaurant queue |
+| `idx_orders_batch_group` (`V2`) | `orders` | `(batch_group_id) WHERE batch_group_id IS NOT NULL` | Paired 2-order route lookup |
+| `idx_order_items_order` | `order_items` | `(order_id)` | Fast item hydration |
+| `idx_order_history_order_created` | `order_status_history` | `(order_id, created_at)` | Timeline audit |
+| `idx_delay_classifications_time` | `delay_classifications` | `(classified_at DESC)` | Ops delay feed |
 
 ### 5.2 Complete Redis (Valkey 8.1) Workload Registry
 
