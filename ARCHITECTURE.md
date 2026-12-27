@@ -245,32 +245,7 @@ sequenceDiagram
 
 All primary keys are application-assigned **monotonic RFC 9562 `UUIDv7`**, enabling Hibernate JDBC insert batching (`statement-batch-size: 50`, `reWriteBatchedInserts=true`) and preventing random B-tree index page splits.
 
-```mermaid
-flowchart LR
-    actors["actors (PK id)"]
-    restaurants["restaurants (PK id)"]
-    riders["riders (PK id)"]
-    orders["orders (PK id)"]
-    order_items["order_items (FK order_id)"]
-    order_status_history["order_status_history (FK order_id)"]
-    dispatch_offers["dispatch_offers (FK order_id, rider_id)"]
-    payment_events["payment_events (UK event_id)"]
-    idempotency_keys["idempotency_keys (UK actor_id, key)"]
-    delay_classifications["delay_classifications (FK order_id)"]
-
-    actors -->|"1 to 0..1"| restaurants
-    actors -->|"1 to 0..1"| riders
-    actors -->|"customer_id"| orders
-    restaurants -->|"fulfills"| orders
-    riders -->|"delivers"| orders
-    orders -->|"contains"| order_items
-    orders -->|"logs"| order_status_history
-    orders -->|"offered via"| dispatch_offers
-    riders -->|"receives"| dispatch_offers
-    orders -->|"created by"| idempotency_keys
-    orders -->|"paid by"| payment_events
-    orders -->|"classified as"| delay_classifications
-```
+![Tomato Dispatch — PostgreSQL Full ER Diagram (V1 + V2 + V3)](./docs/schema-er.svg)
 
 | Table | Key Columns & Constraints |
 | --- | --- |
