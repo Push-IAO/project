@@ -44,7 +44,8 @@ Defaults: `rider_capacity=2`, `concurrency=20`, `webhook_secret=whsec_aiopen_r2_
 | **`400/100`** | `155.52 s` | `400/400/400/400` | `700` | `416 / 400` | **`400` (`100%`)** | `30` | **`0`** | `0 / 0` | `654.7` | `797.4` | `289.5` | PASS |
 | **`500/100`** | `120.85 s` | `500/500/500/500` | `1100` | `502 / 500` | **`500` (`100%`)** | `30` | **`0`** | `0 / 0` | `360.7` | `504.4` | `203.5` | PASS |
 | **`600/100`** | **`142.5 s`** | `600/600/600/600` | `1000` | `603 / 600` | **`600` (`100%`)** | `29` | **`0`** | `0 / 0` | `782` | `582.6` | `286.5` | **PASS (max clean, `4.21/s`)** |
-| **`700/100`** | `821.06 s` | `688/684/682/680` | `1280` | `729 / 628` | `628` (`89.7%`) | `30` | **`40`** | `0 / 0` | `702.5` | `566.6` | `286.8` | **STOP (`errors > 0`)** |
+| **`700/100` (v1)** | `821.06 s` | `688/684/682/680` | `1280` | `729 / 628` | `628` (`89.7%`) | `30` | **`40`** | `0 / 0` | `702.5` | `566.6` | `286.8` | **STOP (`errors > 0`)** |
+| **`700/100` (v2, `fd28688`, clean DB+Redis)** | **`230.28 s`** | `696/693/688/680` | `2200` | `688 / 682` | **`676` (`96.6%`)** | `30` | **`26`** | `0 / 0` | `1,062.9` | `580.5` | `215.8` | **`3.57×` faster, `47.9 req/s`** |
 
 *(All stages had `riders_tracked: 100`, `unique_orders_assigned == ordersDelivered`, and `0` double-booking / `0` over-capacity violations. Stages `100/100`–`600/100` had `error_samples: []` and `100%` `ordersPickedUp == ordersDelivered`.)*
 
@@ -107,6 +108,34 @@ Defaults: `rider_capacity=2`, `concurrency=20`, `webhook_secret=whsec_aiopen_r2_
 | `rider_counter_violations` (`active_orders < 0 OR > capacity`) | **`0`** |
 
 After verifying invariants, all 10 tables in Neon `production` were safely truncated (`TRUNCATE ... CASCADE`) back to `0` rows (stopping the 15s reconciler immediately; `/q/health/ready` returned `200 UP` in `0.439 s`).
+
+### Re-Test: `700/100` v2 (`fd28688`, after Valkey flush + reconciler fix)
+
+Before v2, `tomato-redis` held `6,235` leftover keys from the `100..700` ramp (`3.72M` used / `12.34M` RSS: `dispatch:orders=10,057`, `dispatch:dlq=2,021`, `idem:order=2,788`, `dispatch:assigned=2,728`, `rider:meta=717`). Flushing Valkey dropped memory to `1.80M` (`1` key: empty stream + consumer group). Re-running `700/100` cut elapsed time **`3.57×`** (`821.06 s → 230.28 s`), lifted delivery **`628 → 676` (`96.6%`)**, dropped errors **`40 → 26`** (all `status: 0` / `read ECONNRESET`; `0` HTTP `500`s, `0` `429`s, `0` `location` errors, `0` `offers` errors), and slashed `p99` across every endpoint.
+
+| Operation | Count | v1 p99 (ms) | v2 p50 (ms) | v2 p95 (ms) | v2 p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `evalActors` (`POST /api/eval/actors`) | 1 | `702.5` | `1,062.9` | `1,062.9` | `1,062.9` |
+| `orders` (`POST /api/orders`) | 700 | `69,673.3` | `797` | `1,993.7` | **`4,607.1`** (`15.1×` better) |
+| `webhook` (`POST /api/payments/webhook`) | 696 | `172,805.9` | `580.5` | `1,704.7` | **`4,138.9`** (`41.8×` better) |
+| `status` (`POST /api/orders/{id}/status`) | 2,741 | `20,768.9` | `619.6` | `1,174.2` | **`2,346.9`** (`8.8×` better) |
+| `location` (`POST /api/riders/{id}/location`) | 2,200 | `76,902.3` | `284.7` | `624.8` | **`1,320.7`** (`58.2×` better) |
+| `offers` (`GET /api/riders/{id}/offers`) | 4,000 | `159,380.1` | `215.8` | `500.2` | **`889.4`** (`179×` better) |
+| `accept` (`POST .../offers/{offerId}/accept`) | 688 | `29,021.4` | `871` | `1,501.2` | **`2,193.7`** (`13.2×` better) |
+
+- **v2 error breakdown (`26` total, all `status: 0`)**: `orders:create=4` (all 4 committed in Neon — `orders=700`!), `webhook=3`, `status:ACCEPTED=5`, `status:READY=8`, `status:PICKED_UP=4`, `status:DELIVERED=2`.
+- **v2 direct Neon check**: `orders=700`, `delivered=676`, `ready=6`, `pending_offers=0`, **`double_accepted_orders=0`**, **`over_capacity_riders=0`**, **`rider_counter_violations=0`**.
+- **v2 post-run Valkey footprint**: `2.30M / 25.00M` (`9.2%`), `2,217` keys (`dispatch:orders=989`, `dispatch:dlq=0`, `13 / 50` clients). Both Neon `production` and `tomato-redis` were cleaned back to `0` rows / `1.81M` (`1` key), `/q/health/ready` `200 UP` in `0.493 s`.
+
+### Daily Request & Order Capacity (Derived from Measured Live Render Data)
+
+| Scenario (Render Free `0.1 vCPU`, `512 MB`, Neon Free, Valkey `25 MB`) | Sustained Rate | Flat 24h Ceiling | Realistic w/ 3–4× Peak Headroom |
+| --- | ---: | ---: | ---: |
+| **HTTP requests (clean `0`-error ceiling, `500/100`–`600/100`)** | **`42.8 – 46.4 req/s`** | **`3.7M – 4.0M req/day`** | **`~1.0M – 1.5M req/day`** |
+| **HTTP requests (stressed `700/100` v2, `26` socket resets)** | `47.9 req/s` (`11,026 / 230.28 s`) | `~4.1M req/day` | — |
+| **Completed orders (`600/100` clean)** | **`4.21 orders/s`** | **`~363,700 orders/day`** | **`~90,000 – 120,000 orders/day`** |
+
+*Note*: Against the brief's target of **`50,000 orders/day`** (`0.58 orders/s` avg, `~1.74–2.9 orders/s` peak), the Render Free native container handles order throughput with headroom. The practical free-tier constraints for continuous 24/7 operation are **continuous `5 s` rider location/poll traffic** (`100` always-online riders × `2` reqs/`5 s` = `40 req/s` baseline), **Valkey `25 MB` RAM** (`~0.5 MB` per `700` active orders before TTL expiry), and **Neon Free compute hours / egress**.
 
 ---
 
