@@ -108,10 +108,16 @@ class DispatchReliabilityUnitTest {
 
     private static final class RecordingQueueService extends DispatchQueueService {
         final List<UUID> enqueued = new ArrayList<>();
+        int ensureGroupCalls = 0;
 
         @Override
         public void enqueueOrder(UUID orderId, int attempt) {
             enqueued.add(orderId);
+        }
+
+        @Override
+        public void ensureConsumerGroup() {
+            ensureGroupCalls++;
         }
     }
 
@@ -261,5 +267,26 @@ class DispatchReliabilityUnitTest {
         assertTrue(state.deletedKeys.contains(RedisKeys.dispatchTried(stuckOrderId)));
         assertFalse(state.deletedKeys.contains(RedisKeys.dispatchTried(alreadyAssignedOrderId)));
         assertEquals(List.of(stuckOrderId), queue.enqueued);
+    }
+
+    @Test
+    void handlePollErrorRecreatesConsumerGroupOnNoGroupIncludingNestedCause() {
+        RecordingQueueService queue = new RecordingQueueService();
+        DispatchWorkerService worker = new DispatchWorkerService();
+        worker.queueService = queue;
+
+        // Direct NOGROUP error triggers recreation immediately.
+        worker.handlePollError(new RuntimeException(
+                "NOGROUP No such key 'dispatch:orders' or consumer group 'dispatch-workers' in XREADGROUP with GROUP option"));
+        assertEquals(1, queue.ensureGroupCalls);
+
+        // Wrapped cause containing NOGROUP also triggers recreation.
+        worker.handlePollError(new RuntimeException("redis poll failed",
+                new IllegalStateException("NOGROUP consumer group missing")));
+        assertEquals(2, queue.ensureGroupCalls);
+
+        // Unrelated transient errors do not invoke ensureConsumerGroup.
+        worker.handlePollError(new RuntimeException("connection reset"));
+        assertEquals(2, queue.ensureGroupCalls);
     }
 }

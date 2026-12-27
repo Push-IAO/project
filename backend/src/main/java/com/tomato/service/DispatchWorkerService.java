@@ -128,10 +128,32 @@ public class DispatchWorkerService {
                 if (!running.get()) {
                     break;
                 }
-                LOG.warnf("Dispatch worker poll error: %s", e.getMessage());
-                sleepQuietly(500);
+                handlePollError(e);
             }
         }
+    }
+
+    void handlePollError(RuntimeException e) {
+        if (isNoGroupError(e)) {
+            LOG.warnf("Dispatch stream/group missing (NOGROUP); recreating consumer group: %s", e.getMessage());
+            queueService.ensureConsumerGroup();
+            sleepQuietly(200);
+            return;
+        }
+        LOG.warnf("Dispatch worker poll error: %s", e.getMessage());
+        sleepQuietly(500);
+    }
+
+    private static boolean isNoGroupError(Throwable e) {
+        Throwable curr = e;
+        while (curr != null) {
+            String msg = curr.getMessage();
+            if (msg != null && msg.contains("NOGROUP")) {
+                return true;
+            }
+            curr = curr.getCause();
+        }
+        return false;
     }
 
     void processMessage(StreamMessage<String, String, String> msg) {
