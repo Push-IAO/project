@@ -108,6 +108,10 @@ public final class RedisScripts {
             redis.call('ZREM', KEYS[1], ARGV[1])
             redis.call('ZREM', KEYS[2], ARGV[1])
             redis.call('HSET', KEYS[3], 'online', '0')
+            local active = tonumber(redis.call('HGET', KEYS[3], 'active_orders') or '0')
+            if active <= 0 then
+                redis.call('EXPIRE', KEYS[3], 300)
+            end
             return 1
             """;
 

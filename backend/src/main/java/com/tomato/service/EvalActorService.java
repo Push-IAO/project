@@ -29,7 +29,6 @@ import java.util.UUID;
 public class EvalActorService {
 
     private static final Logger LOG = Logger.getLogger(EvalActorService.class);
-    private static final int RIDER_META_TTL_SECONDS = 86_400;
 
     @Inject
     TomatoConfig config;
@@ -117,7 +116,7 @@ public class EvalActorService {
                     metaKeys.add(RedisKeys.riderMeta(rider.id()));
                     capacities.add(rider.capacity());
                 }
-                lua.seedRiderMetaBatch(metaKeys, capacities, RIDER_META_TTL_SECONDS);
+                lua.seedRiderMetaBatch(metaKeys, capacities, config.dispatch().riderMetaTtlSeconds());
             } catch (RuntimeException e) {
                 LOG.warnf("Could not pre-seed rider meta in Redis: %s", e.getMessage());
             }

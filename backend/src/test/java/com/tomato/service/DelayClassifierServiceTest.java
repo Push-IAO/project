@@ -159,14 +159,21 @@ class DelayClassifierServiceTest {
                     @Override public double transitDelayMultiplier() { return 1.5; }
                     @Override public boolean workerEnabled() { return false; }
                     @Override public int workerConcurrency() { return 4; }
-                    @Override public long streamMaxLen() { return 10_000; }
-                    @Override public long dlqMaxLen() { return 2_000; }
+                    @Override public long streamMaxLen() { return 2_000; }
+                    @Override public long dlqMaxLen() { return 500; }
                     @Override public int maxCandidatesPerRadius() { return 200; }
                     @Override public int triedTtlSeconds() { return 300; }
                     @Override public int reconcileStuckAfterSeconds() { return 20; }
                     @Override public int reconcileBatchSize() { return 50; }
                     @Override public int reconcileCooldownSeconds() { return 60; }
                     @Override public int reconcileMaxAgeSeconds() { return 1800; }
+                    @Override public boolean hygieneEnabled() { return true; }
+                    @Override public int hygieneSoftThresholdPercent() { return 70; }
+                    @Override public int hygieneHardThresholdPercent() { return 85; }
+                    @Override public int hygieneMaxScanKeys() { return 1000; }
+                    @Override public int riderMetaTtlSeconds() { return 3600; }
+                    @Override public int idempotencyTtlSeconds() { return 3600; }
+                    @Override public int assignedTtlSeconds() { return 3600; }
                 };
             }
         };

@@ -35,7 +35,6 @@ import java.util.UUID;
 public class OfferService {
 
     private static final Logger LOG = Logger.getLogger(OfferService.class);
-    private static final int ASSIGNED_TTL_SECONDS = 21_600;
 
     @Inject
     TomatoConfig config;
@@ -141,7 +140,7 @@ public class OfferService {
                             riderId.toString(),
                             RedisKeys.offerDeadlineMember(offerId, orderId, riderId),
                             orderId.toString(),
-                            Integer.toString(ASSIGNED_TTL_SECONDS)
+                            Integer.toString(config.dispatch().assignedTtlSeconds())
                     )
             );
             redis.set(String.class).srem(RedisKeys.riderPendingOffers(riderId), offerId.toString());

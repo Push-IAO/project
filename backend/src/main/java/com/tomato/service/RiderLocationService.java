@@ -42,7 +42,6 @@ import java.util.UUID;
 public class RiderLocationService {
 
     private static final Logger LOG = Logger.getLogger(RiderLocationService.class);
-    private static final int META_TTL_SECONDS = 86_400;
 
     @Inject
     TomatoConfig config;
@@ -68,6 +67,7 @@ public class RiderLocationService {
         String metaKey = RedisKeys.riderMeta(riderId);
         List<String> keys = List.of(RedisKeys.RIDERS_GEO, RedisKeys.RIDERS_HEARTBEAT, metaKey, RedisKeys.RIDERS_DIRTY);
 
+        String metaTtl = Integer.toString(config.dispatch().riderMetaTtlSeconds());
         // 1-RTT fast path: Lua returns -1 only on cold miss when capacity is not cached yet.
         Response resp = lua.eval(
                 RedisScripts.PING_LOCATION,
@@ -79,7 +79,7 @@ public class RiderLocationService {
                         Long.toString(nowMs),
                         req.heading() != null ? Double.toString(req.heading()) : "0",
                         req.speed_kmh() != null ? Double.toString(req.speed_kmh()) : "0",
-                        Integer.toString(META_TTL_SECONDS),
+                        metaTtl,
                         "-1"
                 )
         );
@@ -98,7 +98,7 @@ public class RiderLocationService {
                             Long.toString(nowMs),
                             req.heading() != null ? Double.toString(req.heading()) : "0",
                             req.speed_kmh() != null ? Double.toString(req.speed_kmh()) : "0",
-                            Integer.toString(META_TTL_SECONDS),
+                            metaTtl,
                             Integer.toString(view.capacity())
                     )
             );
@@ -138,7 +138,7 @@ public class RiderLocationService {
         String key = RedisKeys.riderActiveCoords(riderId);
         redis.hash(String.class).hset(key, orderId.toString(),
                 ActiveOrderCoords.encode(status, pickupLat, pickupLng, dropoffLat, dropoffLng));
-        redis.key(String.class).expire(key, META_TTL_SECONDS);
+        redis.key(String.class).expire(key, config.dispatch().riderMetaTtlSeconds());
     }
 
     public void removeActiveOrderCoords(UUID riderId, UUID orderId) {

@@ -313,21 +313,24 @@ Registry source of truth: [RedisKeys.java](./backend/src/main/java/com/tomato/co
 | `riders:geo` | Sorted Set (GEO) | `O(log N)` add / `GEOSEARCH` | Persistent (evicted on 60s silence) | Live online rider coordinates for nearest-rider dispatch |
 | `riders:heartbeat` | Sorted Set | `O(log N)` | Persistent (evicted on 60s silence) | Last ping epoch ms for `5s` offline sweep |
 | `riders:dirty` | Set | `O(1)` `SADD` / `SPOP` | Cleared every `30s` | Dirty rider IDs queued for batched Postgres `unnest()` flush |
-| `rider:meta:{id}` | Hash | `O(1)` | `24h` | Live `lat`, `lng`, `last_seen_ms`, `heading`, `speed_kmh`, `online`, `capacity`, `active_orders` |
-| `rider:active_orders:{id}` | Set | `O(1)` | `6h` | Active order IDs assigned to a rider |
-| `rider:active_coords:{id}` | Hash | `O(1)` | `24h` | Encoded `status\|pLat\|pLng\|dLat\|dLng` for zero-DB ping ETA & batching |
+| `rider:meta:{id}` | Hash | `O(1)` | `1h` (`300s` once offline & idle) | Live `lat`, `lng`, `last_seen_ms`, `heading`, `speed_kmh`, `online`, `capacity`, `active_orders` |
+| `rider:active_orders:{id}` | Set | `O(1)` | `1h` | Active order IDs assigned to a rider |
+| `rider:active_coords:{id}` | Hash | `O(1)` | `1h` | Encoded `status\|pLat\|pLng\|dLat\|dLng` for zero-DB ping ETA & batching |
 | `rider:pending_offers:{id}` | Set | `O(1)` `SCARD` | Offer lifecycle | Zero-DB fast path for `GET /api/riders/{id}/offers` |
-| `dispatch:orders` | Stream | `O(1)` `XADD` / `XREADGROUP` | `MAXLEN ~ 10000` | Primary bounded async dispatch queue (safe on `25 MB` `noeviction` Valkey) |
-| `dispatch:dlq` | Stream | `O(1)` | `MAXLEN ~ 2000` | Bounded dead-letter queue for orders exhausting `DISPATCH_MAX_ATTEMPTS` |
+| `dispatch:orders` | Stream | `O(1)` `XADD` / `XREADGROUP` | `MAXLEN ~ 2000` (soft trim `~500` at `>=70%`) | Primary bounded async dispatch queue (safe on `25 MB` `noeviction` Valkey) |
+| `dispatch:dlq` | Stream | `O(1)` | `MAXLEN ~ 500` (soft trim `~100` at `>=70%`) | Bounded dead-letter queue for orders exhausting `DISPATCH_MAX_ATTEMPTS` |
 | `dispatch:offer_deadlines` | Sorted Set | `O(log N)` | Removed on accept/decline/expire | `offerId:orderId:riderId` scored by `expires_at` ms |
 | `dispatch:retry_queue` | Sorted Set | `O(log N)` | Removed when promoted | Delayed retries back onto `dispatch:orders` |
 | `dispatch:offer:{offerId}` | String | `O(1)` | `30s` | Fast existence lock for active offer |
-| `dispatch:tried:{orderId}` | Set | `O(1)` | Order lifecycle | Riders already offered this order |
-| `dispatch:assigned:{orderId}` | String | `O(1)` | `6h` | Fast guard preventing re-dispatch after assignment |
-| `idem:order:{actorId}:{key}` | String | `O(1)` | Short cache | Optional fast idempotency lookup |
+| `dispatch:tried:{orderId}` | Set | `O(1)` | `300s` (deleted on terminal state) | Riders already offered this order |
+| `dispatch:assigned:{orderId}` | String | `O(1)` | `1h` (shrunk to `300s` on terminal state) | Fast guard preventing re-dispatch after assignment |
+| `idem:order:{actorId}:{key}` | String | `O(1)` | `1h` (purged at `>=85%`) | Disposable L1 idempotency cache over Postgres `idempotency_keys` |
+| `dispatch:reconcile_cooldown:{orderId}` | String | `O(1)` | `60s` | Per-order reconciler backoff preventing duplicate re-queue spam |
 | `track:order:{orderId}` | Pub/Sub | `O(subscribers)` | Ephemeral | Live status & location fan-out to SSE clients |
 | `surge:demand:{cellKey}` | Set / Counter | `O(1)` | `300s` window | Demand-side geo-cell tracking for surge multipliers |
 | `rl:{bucket}:{subject}` | String counter | `O(1)` | `60s` window | Fixed-window rate limiter counters |
+
+**Safe Memory Hygiene (No `FLUSHDB`, No `allkeys-lru`):** [RedisHygieneService.java](./backend/src/main/java/com/tomato/service/RedisHygieneService.java) polls `INFO memory` every `60s` (`0` DB queries). At **`>= 70%`** memory it trims `dispatch:orders` (`~500`) and `dispatch:dlq` (`~100`). At **`>= 85%`** it additionally deletes **only** disposable L1 cache keys (`idem:order:*`, `dispatch:tried:*`, and offline/idle `rider:meta:*`). Live coordination keys (`riders:geo`, `riders:heartbeat`, `rider:pending_offers:*`, `rider:active_orders:*`, `rider:active_coords:*`, `dispatch:offer_deadlines`, `dispatch:offer:*`) are never evicted.
 
 ### 5.3 Server-Side Atomic Lua Scripts
 

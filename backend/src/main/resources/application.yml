@@ -139,14 +139,21 @@ tomato:
     transit-delay-multiplier: ${TRANSIT_DELAY_MULTIPLIER:1.5}
     worker-enabled: ${DISPATCH_WORKER_ENABLED:true}
     worker-concurrency: ${DISPATCH_WORKER_CONCURRENCY:4}
-    stream-max-len: ${DISPATCH_STREAM_MAXLEN:10000}
-    dlq-max-len: ${DISPATCH_DLQ_MAXLEN:2000}
+    stream-max-len: ${DISPATCH_STREAM_MAXLEN:2000}
+    dlq-max-len: ${DISPATCH_DLQ_MAXLEN:500}
     max-candidates-per-radius: ${DISPATCH_MAX_CANDIDATES_PER_RADIUS:200}
     tried-ttl-seconds: ${DISPATCH_TRIED_TTL_SECONDS:300}
     reconcile-stuck-after-seconds: ${DISPATCH_RECONCILE_STUCK_AFTER_SECONDS:20}
     reconcile-batch-size: ${DISPATCH_RECONCILE_BATCH_SIZE:50}
     reconcile-cooldown-seconds: ${DISPATCH_RECONCILE_COOLDOWN_SECONDS:60}
     reconcile-max-age-seconds: ${DISPATCH_RECONCILE_MAX_AGE_SECONDS:1800}
+    hygiene-enabled: ${REDIS_HYGIENE_ENABLED:true}
+    hygiene-soft-threshold-percent: ${REDIS_HYGIENE_SOFT_PCT:70}
+    hygiene-hard-threshold-percent: ${REDIS_HYGIENE_HARD_PCT:85}
+    hygiene-max-scan-keys: ${REDIS_HYGIENE_MAX_SCAN_KEYS:1000}
+    rider-meta-ttl-seconds: ${RIDER_META_TTL_SECONDS:3600}
+    idempotency-ttl-seconds: ${IDEMPOTENCY_TTL_SECONDS:3600}
+    assigned-ttl-seconds: ${ASSIGNED_TTL_SECONDS:3600}
   batching:
     enabled: ${BATCHING_ENABLED:true}
     max-pickup-detour-km: ${BATCHING_MAX_PICKUP_DETOUR_KM:1.5}

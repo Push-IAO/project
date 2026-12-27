@@ -70,9 +70,9 @@ public interface TomatoConfig {
         boolean workerEnabled();
         @WithDefault("4")
         int workerConcurrency();
-        @WithDefault("10000")
-        long streamMaxLen();
         @WithDefault("2000")
+        long streamMaxLen();
+        @WithDefault("500")
         long dlqMaxLen();
         @WithDefault("200")
         int maxCandidatesPerRadius();
@@ -86,6 +86,20 @@ public interface TomatoConfig {
         int reconcileCooldownSeconds();
         @WithDefault("1800")
         int reconcileMaxAgeSeconds();
+        @WithDefault("true")
+        boolean hygieneEnabled();
+        @WithDefault("70")
+        int hygieneSoftThresholdPercent();
+        @WithDefault("85")
+        int hygieneHardThresholdPercent();
+        @WithDefault("1000")
+        int hygieneMaxScanKeys();
+        @WithDefault("3600")
+        int riderMetaTtlSeconds();
+        @WithDefault("3600")
+        int idempotencyTtlSeconds();
+        @WithDefault("3600")
+        int assignedTtlSeconds();
     }
 
     interface BatchingConfig {

@@ -172,8 +172,8 @@ class PreDeployBehaviorsUnitTest {
         queue.sendToDlq(orderId, 10, "no_eligible_rider");
 
         assertEquals(List.of("dispatch:orders", "dispatch:dlq"), capturedKeys);
-        assertEquals(List.of("MAXLEN", "~", "10000", "*"), capturedArgs.get(0));
-        assertEquals(List.of("MAXLEN", "~", "2000", "*"), capturedArgs.get(1));
+        assertEquals(List.of("MAXLEN", "~", "2000", "*"), capturedArgs.get(0));
+        assertEquals(List.of("MAXLEN", "~", "500", "*"), capturedArgs.get(1));
     }
 
     @Test

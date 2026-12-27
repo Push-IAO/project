@@ -55,7 +55,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class OrderService {
 
     private static final Logger LOG = Logger.getLogger(OrderService.class);
-    private static final int IDEMPOTENCY_TTL_SECONDS = 86_400;
+    private static final int TERMINAL_ASSIGNED_TTL_SECONDS = 300;
     private static final int IDEMPOTENCY_LOCK_SECONDS = 30;
     private static final long IDEMPOTENCY_WAIT_BUDGET_MS = 2_000L;
     private static final int MAX_RESTAURANT_CACHE = 1_000;
@@ -349,6 +349,7 @@ public class OrderService {
             double pLat = order.pickupLat, pLng = order.pickupLng;
             runAfterCommit(() -> {
                 surgeService.clearReadyDemand(orderId, pLat, pLng);
+                shrinkTerminalOrderRedisKeys(orderId);
                 for (DispatchOfferRepository.OfferRiderRef ref : affectedOffers) {
                     try {
                         redis.set(String.class).srem(RedisKeys.riderPendingOffers(ref.riderId()), ref.offerId().toString());
@@ -360,8 +361,11 @@ public class OrderService {
             if (order.riderId != null) {
                 releaseRiderSlotAfterCommit(order.riderId, orderId);
             }
-        } else if (to == OrderStatus.DELIVERED && order.riderId != null) {
-            releaseRiderSlotAfterCommit(order.riderId, orderId);
+        } else if (to == OrderStatus.DELIVERED) {
+            runAfterCommit(() -> shrinkTerminalOrderRedisKeys(orderId));
+            if (order.riderId != null) {
+                releaseRiderSlotAfterCommit(order.riderId, orderId);
+            }
         }
 
         // Enqueue READY orders to Redis Stream and record zone demand ONLY after commit.
@@ -476,9 +480,18 @@ public class OrderService {
         });
     }
 
+    private void shrinkTerminalOrderRedisKeys(UUID orderId) {
+        try {
+            redis.key(String.class).del(RedisKeys.dispatchTried(orderId));
+            redis.key(String.class).expire(RedisKeys.dispatchAssigned(orderId), TERMINAL_ASSIGNED_TTL_SECONDS);
+        } catch (RuntimeException e) {
+            LOG.warnf("Failed shrinking terminal Redis keys for order %s: %s", orderId, e.getMessage());
+        }
+    }
+
     private void cacheIdempotencyInRedis(String redisKey, UUID orderId) {
         try {
-            redis.value(String.class).setex(redisKey, IDEMPOTENCY_TTL_SECONDS, orderId.toString());
+            redis.value(String.class).setex(redisKey, config.dispatch().idempotencyTtlSeconds(), orderId.toString());
         } catch (RuntimeException e) {
             LOG.warnf("Failed caching idempotency key %s in Redis: %s", redisKey, e.getMessage());
         }
