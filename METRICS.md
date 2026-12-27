@@ -14,12 +14,103 @@ For architecture details see [ARCHITECTURE.md](./ARCHITECTURE.md); for root caus
 | **Post-perf pass** | Local JVM + Neon + Redis (`075b58a`) | 200 | 100 | `109` | `9` | `0` | `0` | `1,000 ms` | `9.3 ms` | — |
 | **Native 512 MB smoke/load** | Docker `ubi10-micro` `227 MB` (`e999408`) | 50 | — | `50` | `0` | `0` | `0` | — | — | — |
 | **Pre-deploy full eval sim** | Local JVM → Neon `test` + Singapore Valkey `8.1.13` TLS (`7448afe`) | **300** | **100** | **`235`** | **`0`** | **`0`** | **`0`** | **`837.5 ms`** | **`289.5 ms`**\* | `250.52 s` |
+| **Live Render eval target** | Render Free (`0.1 vCPU`, `512 MB`) + Neon `production` + Valkey (`782b836`) | **300** | **100** | **`300`** | **`0`** | **`0`** | **`0`** | **`501.2 ms`** | **`252.5 ms`** | **`87.27 s`** |
+| **Live Render max clean** | Render Free (`0.1 vCPU`, `512 MB`) + Neon `production` + Valkey (`782b836`) | **600** | **100** | **`600`** | **`0`** | **`0`** | **`0`** | **`582.6 ms`** | **`286.5 ms`** | **`142.5 s`** |
+| **Live Render first failure** | Render Free (`0.1 vCPU`, `512 MB`) + Neon `production` + Valkey (`782b836`) | **700** | **100** | **`628`** | **`40`**† | **`0`** | **`0`** | **`566.6 ms`** | **`286.8 ms`** | `821.06 s` |
 
-\* *Note on latency*: The `300/100` run was executed from a local laptop over cross-region TLS to **Singapore** Render Key Value (`~200–300 ms` RTT per hop). Once the backend runs inside Render **Singapore** next to `tomato-redis`, internal Redis RTT drops to `<1 ms`.
+\* *Note on latency*: The pre-deploy `300/100` run (`7448afe`) was executed from a local laptop over cross-region TLS to **Singapore** Render Key Value (`~200–300 ms` RTT per hop). The live Render runs (`782b836`) hit the deployed backend inside Render **Singapore** right next to `tomato-redis`.
+† *`700/100` error breakdown*: All `40` errors were client/proxy socket resets (`status: 0` / `read ECONNRESET`) under Render Free `0.1 vCPU` saturation — zero HTTP `500`s, zero `429`s, zero double-booking, and zero over-capacity violations.
 
 ---
 
-## 2. Full `300 Orders / 100 Riders` Breakdown (`7448afe`)
+## 2. Live Render Deployed Ramp Test (`782b836`, `0.1 vCPU` / `512 MB`)
+
+Progressive stress test run against `https://tomato-backend-latest.onrender.com` (Mandrel 25 native image on Render Free `0.1 vCPU` / `512 MB`, Neon PostgreSQL `production`, Render Key Value `Valkey 8.1.13` `25 MB` Free) with stop rules: `double_booking_violations > 0`, `over_capacity_violations > 0`, `errors > 0`, delivery rate `< 50%`, or safety ceiling `800/100`.
+
+Command template:
+```powershell
+node backend/scripts/simulate_load.mjs --base-url https://tomato-backend-latest.onrender.com --orders <N> --riders 100 --restaurants 10 --customers 50 --ping-interval-ms 5000 --drain-timeout-ms 120000
+```
+
+Defaults: `rider_capacity=2`, `concurrency=20`, `webhook_secret=whsec_aiopen_r2_test`.
+
+### Stage-by-Stage Progression (`100/100` → `700/100`)
+
+| Stage | Elapsed | Created / Paid / Acc / Ready | Pings | Offers Seen / Acc | Delivered | SSE | Errors | DblBook / OverCap | `evalActors` (ms) | `webhook` p50 (ms) | `offers` p50 (ms) | Status |
+| --- | ---: | --- | ---: | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| **`100/100`** | `126.3 s` | `100/100/100/100` | `400` | `129 / 100` | **`100` (`100%`)** | `30` | **`0`** | `0 / 0` | `943.1` | `611.2` | `205.4` | PASS |
+| **`200/100`** | `51.89 s` | `200/200/200/200` | `400` | `200 / 200` | **`200` (`100%`)** | `30` | **`0`** | `0 / 0` | `860.9` | `595.8` | `292.2` | PASS |
+| **`300/100`** | **`87.27 s`** | `300/300/300/300` | `700` | `312 / 300` | **`300` (`100%`)** | `30` | **`0`** | `0 / 0` | `476.5` | `501.2` | `252.5` | **PASS (eval target < 2m)** |
+| **`400/100`** | `155.52 s` | `400/400/400/400` | `700` | `416 / 400` | **`400` (`100%`)** | `30` | **`0`** | `0 / 0` | `654.7` | `797.4` | `289.5` | PASS |
+| **`500/100`** | `120.85 s` | `500/500/500/500` | `1100` | `502 / 500` | **`500` (`100%`)** | `30` | **`0`** | `0 / 0` | `360.7` | `504.4` | `203.5` | PASS |
+| **`600/100`** | **`142.5 s`** | `600/600/600/600` | `1000` | `603 / 600` | **`600` (`100%`)** | `29` | **`0`** | `0 / 0` | `782` | `582.6` | `286.5` | **PASS (max clean, `4.21/s`)** |
+| **`700/100`** | `821.06 s` | `688/684/682/680` | `1280` | `729 / 628` | `628` (`89.7%`) | `30` | **`40`** | `0 / 0` | `702.5` | `566.6` | `286.8` | **STOP (`errors > 0`)** |
+
+*(All stages had `riders_tracked: 100`, `unique_orders_assigned == ordersDelivered`, and `0` double-booking / `0` over-capacity violations. Stages `100/100`–`600/100` had `error_samples: []` and `100%` `ordersPickedUp == ordersDelivered`.)*
+
+### Full Latency Percentiles — Live Render `300/100` (Eval Target)
+
+| Operation | Count | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `evalActors` (`POST /api/eval/actors`) | 1 | `476.5` | `476.5` | `476.5` |
+| `orders` (`POST /api/orders`) | 300 | `734` | `1,271.2` | `14,227.2` |
+| `webhook` (`POST /api/payments/webhook`) | 300 | `501.2` | `2,374.1` | `12,950.4` |
+| `status` (`POST /api/orders/{id}/status`) | 1,200 | `512.5` | `1,132.2` | `9,922` |
+| `location` (`POST /api/riders/{id}/location`) | 700 | `302` | `590.6` | `1,686.6` |
+| `offers` (`GET /api/riders/{id}/offers`) | 600 | `252.5` | `487.8` | `3,862.2` |
+| `accept` (`POST .../offers/{offerId}/accept`) | 312 | `624` | `1,292.3` | `12,394.4` |
+
+### Full Latency Percentiles — Live Render `600/100` (Highest Clean Stage)
+
+| Operation | Count | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `evalActors` (`POST /api/eval/actors`) | 1 | `782` | `782` | `782` |
+| `orders` (`POST /api/orders`) | 600 | `785.2` | `1,292.8` | `1,723.4` |
+| `webhook` (`POST /api/payments/webhook`) | 600 | `582.6` | `1,189.7` | `1,499.4` |
+| `status` (`POST /api/orders/{id}/status`) | 2,400 | `598.9` | `1,284.8` | `2,614` |
+| `location` (`POST /api/riders/{id}/location`) | 1,000 | `310.7` | `605.3` | `1,106` |
+| `offers` (`GET /api/riders/{id}/offers`) | 900 | `286.5` | `504.4` | `1,090.8` |
+| `accept` (`POST .../offers/{offerId}/accept`) | 603 | `791.3` | `1,496.2` | `4,203.9` |
+
+### Full Latency Percentiles — Live Render `700/100` (Breaking Point / Stop Trigger)
+
+| Operation | Count | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `evalActors` (`POST /api/eval/actors`) | 1 | `702.5` | `702.5` | `702.5` |
+| `orders` (`POST /api/orders`) | 700 | `787.9` | `28,699.3` | `69,673.3` |
+| `webhook` (`POST /api/payments/webhook`) | 688 | `566.6` | `21,504.9` | `172,805.9` |
+| `status` (`POST /api/orders/{id}/status`) | 2,622 | `602.4` | `8,391.2` | `20,768.9` |
+| `location` (`POST /api/riders/{id}/location`) | 1,300 | `313.1` | `22,803.4` | `76,902.3` |
+| `offers` (`GET /api/riders/{id}/offers`) | 1,200 | `286.8` | `13,764.3` | `159,380.1` |
+| `accept` (`POST .../offers/{offerId}/accept`) | 729 | `993.8` | `18,494.1` | `29,021.4` |
+
+`700/100` error composition (`40` total, zero HTTP `500`s / `429`s):
+- `orders:create`: `12` (`status: 0` / `read ECONNRESET`)
+- `webhook`: `4` (`status: 0` / `read ECONNRESET`)
+- `status:ACCEPTED`: `2` (`status: 0`)
+- `status:READY`: `2` (`status: 0`)
+- `location`: `20` (`status: 0` of `1,300` pings)
+
+*(Why it stopped here: `p50` stayed flat at `286–994 ms`, while `p95`/`p99` spiked `15×–100×` to `21–172 s` and elapsed jumped `5.8×` from `142.5 s` to `821.06 s` due to Render Free `0.1 vCPU` CPU-throttle/socket-reset contention. Transient `p99` bursts also appeared on `100/100` (`accept p99 43,598.4 ms`) and `400/100` (`webhook p99 30,182 ms`, `offers p99 29,989.9 ms`) with `0` errors and `100%` delivery.)*
+
+### Direct Neon `production` Invariant Check (Post-Ramp, Pre-Cleanup)
+
+| Check across `2,788` cumulative orders & `700` riders | Result |
+| --- | ---: |
+| `orders` total (`100+200+300+400+500+600+688`) | `2,788` |
+| `DELIVERED` (`100+200+300+400+500+600+628`) | `2,728` |
+| `READY` (orphaned when `700/100` stopped & riders went offline) | `52` |
+| `ACCEPTED` / `PLACED` (interrupted by `read ECONNRESET`) | `4` / `4` |
+| `pending_offers` | `0` |
+| `double_accepted_orders` | **`0`** |
+| `over_capacity_riders` | **`0`** |
+| `rider_counter_violations` (`active_orders < 0 OR > capacity`) | **`0`** |
+
+After verifying invariants, all 10 tables in Neon `production` were safely truncated (`TRUNCATE ... CASCADE`) back to `0` rows (stopping the 15s reconciler immediately; `/q/health/ready` returned `200 UP` in `0.439 s`).
+
+---
+
+## 3. Pre-Deploy Local `300 Orders / 100 Riders` Breakdown (`7448afe`)
 
 Command:
 ```powershell
@@ -60,7 +151,7 @@ Environment: `DB_ACTIVE=true`, `EVAL_MODE_ENABLED=true`, `RATE_LIMIT_ENABLED=tru
 
 ---
 
-## 3. Baseline `200 / 100` Breakdown (Pre-`075b58a` Comparison)
+## 4. Baseline `200 / 100` Breakdown (Pre-`075b58a` Comparison)
 
 Captured before single-tx webhooks, connection-free dispatch, `rider:pending_offers` fast path, and virtual-thread dispatch workers:
 
@@ -78,7 +169,7 @@ Captured before single-tx webhooks, connection-free dispatch, `rider:pending_off
 
 ---
 
-## 4. Native Docker & Managed Infrastructure Footprint
+## 5. Native Docker & Managed Infrastructure Footprint
 
 | Resource | Measured Value | Target Free-Tier Limit |
 | --- | --- | --- |
@@ -93,11 +184,11 @@ Captured before single-tx webhooks, connection-free dispatch, `rider:pending_off
 
 ---
 
-## 5. Automated Test Suite Results
+## 6. Automated Test Suite Results
 
 | Suite | Result | What It Covers |
 | --- | --- | --- |
-| **Offline Unit Tests** (JDK 25) | **`56 / 56`** *(0 warnings)* | State machine, HMAC, UUIDv7, ETA, batching, surge, `AiCallGuard`, `OrderAccessPolicy`, `ParseUtils`, `ActiveOrderCoords`, `DelayClassifierService`, exception mappers, filters, `RateLimitFilter` exemptions & limits, `PaymentWebhookService` auto-accept, `OrderService` idempotent `ACCEPTED`, `DispatchQueueService` `MAXLEN ~`, `RESERVE_RIDER_OFFER` Lua contract |
+| **Offline Unit Tests** (JDK 25) | **`65 / 65`** *(0 warnings)* | State machine, HMAC, UUIDv7, ETA, batching, surge, `AiCallGuard`, `OrderAccessPolicy`, `ParseUtils`, `ActiveOrderCoords`, `DelayClassifierService`, exception mappers, filters, `RateLimitFilter` exemptions & limits, `PaymentWebhookService` auto-accept, `OrderService` idempotent `ACCEPTED`, `DispatchQueueService` `MAXLEN ~`, `RESERVE_RIDER_OFFER` Lua contract, `RedisBatchHelpersUnitTest` (chunked Lua batching), `DispatchReliabilityUnitTest` (reconciler, JWT hardening, `NOGROUP` auto-recovery) |
 | **`LiveBonusFeaturesIntegrationTest`** | **`2 / 2`** | Route batching (`batch_group_id`) & surge-aware scoring |
 | **`LiveDispatchRaceIntegrationTest`** | **`8 / 8`** | `V3` single pending offer, 8-way `atomicAssignRider`, capacity=2 under 6 orders, pending offers counting toward capacity, parallel dispatch workers, duplicate accept retries, concurrent duplicate `POST /orders`, ping/sweep race |
 | **`LiveEndToEndIntegrationTest`** | **`8 / 8`** | Full order → webhook auto-accept → idempotent `ACCEPTED` → dispatch → SSE → offline eviction → AI support |
@@ -105,7 +196,7 @@ Captured before single-tx webhooks, connection-free dispatch, `rider:pending_off
 
 ---
 
-## 6. Reproduction Commands
+## 7. Reproduction Commands
 
 ```powershell
 # 1. Offline unit tests + compile warning check + package
