@@ -3,11 +3,13 @@ package com.tomato.service;
 import com.tomato.config.RedisKeys;
 import com.tomato.config.TomatoConfig;
 import com.tomato.repositories.DispatchOfferRepository.ExpiredOfferRef;
+import com.tomato.repositories.OrderRepository.StuckOrderRef;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.keys.KeyCommands;
 import io.quarkus.redis.datasource.set.SetCommands;
 import io.quarkus.redis.datasource.sortedset.ScoreRange;
 import io.quarkus.redis.datasource.sortedset.SortedSetCommands;
+import io.quarkus.redis.datasource.value.ValueCommands;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
@@ -31,6 +33,8 @@ class DispatchReliabilityUnitTest {
         final Set<String> deletedKeys = new HashSet<>();
         final Set<String> assignedKeys = new HashSet<>();
         final Map<String, Set<String>> sets = new HashMap<>();
+        final Map<String, String> values = new HashMap<>();
+        long onlineRiders = 1L;
 
         @SuppressWarnings("unchecked")
         RedisDataSource dataSource() {
@@ -39,6 +43,8 @@ class DispatchReliabilityUnitTest {
                     new Class<?>[]{SortedSetCommands.class},
                     (p, m, args) -> switch (m.getName()) {
                         case "zrangebyscore" -> new ArrayList<>(deadlines);
+                        case "zcount" -> onlineRiders;
+                        case "zcard" -> (long) deadlines.size();
                         case "zrem" -> {
                             int removed = 0;
                             if (args[1] instanceof String[] arr) {
@@ -49,6 +55,22 @@ class DispatchReliabilityUnitTest {
                                 removed++;
                             }
                             yield removed;
+                        }
+                        default -> null;
+                    }
+            );
+            ValueCommands<String, String> valueCmds = (ValueCommands<String, String>) Proxy.newProxyInstance(
+                    ValueCommands.class.getClassLoader(),
+                    new Class<?>[]{ValueCommands.class},
+                    (p, m, args) -> switch (m.getName()) {
+                        case "setGet" -> {
+                            String key = (String) args[0];
+                            String val = (String) args[1];
+                            String prev = values.get(key);
+                            if (prev == null) {
+                                values.put(key, val);
+                            }
+                            yield prev;
                         }
                         default -> null;
                     }
@@ -100,6 +122,7 @@ class DispatchReliabilityUnitTest {
                         case "sortedSet" -> zset;
                         case "key" -> keys;
                         case "set" -> setCmds;
+                        case "value" -> valueCmds;
                         default -> null;
                     }
             );
@@ -155,6 +178,8 @@ class DispatchReliabilityUnitTest {
                     @Override public int triedTtlSeconds() { return 300; }
                     @Override public int reconcileStuckAfterSeconds() { return 20; }
                     @Override public int reconcileBatchSize() { return 50; }
+                    @Override public int reconcileCooldownSeconds() { return 60; }
+                    @Override public int reconcileMaxAgeSeconds() { return 1800; }
                 };
             }
             @Override public BatchingConfig batching() { return null; }
@@ -241,22 +266,26 @@ class DispatchReliabilityUnitTest {
         state.assignedKeys.add(RedisKeys.dispatchAssigned(alreadyAssignedOrderId));
         RecordingQueueService queue = new RecordingQueueService();
 
+        Instant now = Instant.now();
         DispatchWorkerService worker = new DispatchWorkerService() {
             @Override
-            List<ExpiredOfferRef> persistStaleExpiredOffers(Instant now, int limit) {
+            List<ExpiredOfferRef> persistStaleExpiredOffers(Instant ts, int limit) {
                 return List.of(new ExpiredOfferRef(staleOfferId, staleOrderId, staleRiderId));
             }
 
             @Override
-            List<UUID> loadStuckReadyOrderIds(Instant readyBefore, Instant now, int limit) {
-                return List.of(stuckOrderId, alreadyAssignedOrderId);
+            List<StuckOrderRef> loadStuckReadyOrders(Instant readyAfter, Instant readyBefore, Instant ts, int limit) {
+                return List.of(
+                        new StuckOrderRef(stuckOrderId, ts.minusSeconds(30)),
+                        new StuckOrderRef(alreadyAssignedOrderId, ts.minusSeconds(25))
+                );
             }
         };
         worker.config = testConfig("a-very-strong-random-test-secret-key-32+bytes");
         worker.redis = state.dataSource();
         worker.queueService = queue;
 
-        worker.reconcileOnce(Instant.now());
+        worker.reconcileOnce(now);
 
         // Stale offer cleaned up in Redis
         assertFalse(state.deadlines.contains(staleMember));
@@ -267,6 +296,131 @@ class DispatchReliabilityUnitTest {
         assertTrue(state.deletedKeys.contains(RedisKeys.dispatchTried(stuckOrderId)));
         assertFalse(state.deletedKeys.contains(RedisKeys.dispatchTried(alreadyAssignedOrderId)));
         assertEquals(List.of(stuckOrderId), queue.enqueued);
+    }
+
+    @Test
+    void reconcileOnceSkipsReadyOrdersAndIdleDbWhenNoRidersOnline() {
+        FakeRedisState state = new FakeRedisState();
+        state.onlineRiders = 0L;
+        RecordingQueueService queue = new RecordingQueueService();
+        int[] staleCalls = {0};
+        int[] stuckCalls = {0};
+
+        DispatchWorkerService worker = new DispatchWorkerService() {
+            @Override
+            List<ExpiredOfferRef> persistStaleExpiredOffers(Instant now, int limit) {
+                staleCalls[0]++;
+                return List.of();
+            }
+
+            @Override
+            List<StuckOrderRef> loadStuckReadyOrders(Instant readyAfter, Instant readyBefore, Instant now, int limit) {
+                stuckCalls[0]++;
+                return List.of();
+            }
+        };
+        worker.config = testConfig("a-very-strong-random-test-secret-key-32+bytes");
+        worker.redis = state.dataSource();
+        worker.queueService = queue;
+
+        Instant now = Instant.now();
+        // First idle tick runs stale-offer DB sweep once (boot healing), then skips READY scan.
+        worker.reconcileOnce(now);
+        assertEquals(1, staleCalls[0]);
+        assertEquals(0, stuckCalls[0]);
+        assertTrue(queue.enqueued.isEmpty());
+
+        // Subsequent idle tick hits zero DB queries so Neon can scale to zero.
+        worker.reconcileOnce(now.plusSeconds(15));
+        assertEquals(1, staleCalls[0]);
+        assertEquals(0, stuckCalls[0]);
+
+        // Once a rider comes online, both stale-offer and stuck-order scans resume immediately.
+        state.onlineRiders = 2L;
+        worker.reconcileOnce(now.plusSeconds(30));
+        assertEquals(2, staleCalls[0]);
+        assertEquals(1, stuckCalls[0]);
+    }
+
+    @Test
+    void reconcileOnceAppliesCooldownAndAdvancesCursorAcrossFullPages() {
+        UUID order1 = UUID.randomUUID();
+        UUID order2 = UUID.randomUUID();
+        FakeRedisState state = new FakeRedisState();
+        state.onlineRiders = 3L;
+        RecordingQueueService queue = new RecordingQueueService();
+        List<Instant> seenAfter = new ArrayList<>();
+        Instant now = Instant.now();
+        Instant firstReadyAt = now.minusSeconds(120);
+
+        TomatoConfig smallBatchConfig = new TomatoConfig() {
+            @Override public JwtConfig jwt() { return testConfig("a-very-strong-random-test-secret-key-32+bytes").jwt(); }
+            @Override public PaymentsConfig payments() { return null; }
+            @Override public EvalConfig eval() { return null; }
+            @Override public BatchingConfig batching() { return null; }
+            @Override public SurgeConfig surge() { return null; }
+            @Override public RateLimitConfig rateLimit() { return null; }
+            @Override public AiConfig ai() { return null; }
+            @Override
+            public DispatchConfig dispatch() {
+                DispatchConfig base = testConfig("a-very-strong-random-test-secret-key-32+bytes").dispatch();
+                return new DispatchConfig() {
+                    @Override public int offerTtlSeconds() { return base.offerTtlSeconds(); }
+                    @Override public int riderOfflineSeconds() { return base.riderOfflineSeconds(); }
+                    @Override public List<Double> radiiKm() { return base.radiiKm(); }
+                    @Override public double avgSpeedKmh() { return base.avgSpeedKmh(); }
+                    @Override public double roadFactor() { return base.roadFactor(); }
+                    @Override public int maxAttempts() { return base.maxAttempts(); }
+                    @Override public long prepDelayThresholdSeconds() { return base.prepDelayThresholdSeconds(); }
+                    @Override public long dispatchDelayThresholdSeconds() { return base.dispatchDelayThresholdSeconds(); }
+                    @Override public long pickupDelayThresholdSeconds() { return base.pickupDelayThresholdSeconds(); }
+                    @Override public long riderStallThresholdSeconds() { return base.riderStallThresholdSeconds(); }
+                    @Override public double transitDelayMultiplier() { return base.transitDelayMultiplier(); }
+                    @Override public boolean workerEnabled() { return true; }
+                    @Override public int workerConcurrency() { return base.workerConcurrency(); }
+                    @Override public long streamMaxLen() { return base.streamMaxLen(); }
+                    @Override public long dlqMaxLen() { return base.dlqMaxLen(); }
+                    @Override public int maxCandidatesPerRadius() { return base.maxCandidatesPerRadius(); }
+                    @Override public int triedTtlSeconds() { return base.triedTtlSeconds(); }
+                    @Override public int reconcileStuckAfterSeconds() { return 20; }
+                    @Override public int reconcileBatchSize() { return 1; }
+                    @Override public int reconcileCooldownSeconds() { return 60; }
+                    @Override public int reconcileMaxAgeSeconds() { return 1800; }
+                };
+            }
+        };
+
+        DispatchWorkerService worker = new DispatchWorkerService() {
+            @Override
+            List<ExpiredOfferRef> persistStaleExpiredOffers(Instant ts, int limit) {
+                return List.of();
+            }
+
+            @Override
+            List<StuckOrderRef> loadStuckReadyOrders(Instant readyAfter, Instant readyBefore, Instant ts, int limit) {
+                seenAfter.add(readyAfter);
+                if (seenAfter.size() == 1) {
+                    return List.of(new StuckOrderRef(order1, firstReadyAt));
+                }
+                if (seenAfter.size() == 2) {
+                    return List.of(new StuckOrderRef(order2, now.minusSeconds(60)));
+                }
+                return List.of(new StuckOrderRef(order1, firstReadyAt));
+            }
+        };
+        worker.config = smallBatchConfig;
+        worker.redis = state.dataSource();
+        worker.queueService = queue;
+
+        // Tick 1: starts at minReadyAt (now - 1800s), enqueues order1, advances cursor to firstReadyAt.
+        worker.reconcileOnce(now);
+        assertEquals(now.minusSeconds(1800), seenAfter.get(0));
+        // Tick 2: starts at firstReadyAt (no starvation!), enqueues order2.
+        worker.reconcileOnce(now);
+        assertEquals(firstReadyAt, seenAfter.get(1));
+        // Tick 3: order1 is still on cooldown so it is NOT re-enqueued a second time.
+        worker.reconcileOnce(now);
+        assertEquals(List.of(order1, order2), queue.enqueued);
     }
 
     @Test

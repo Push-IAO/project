@@ -165,6 +165,8 @@ class DelayClassifierServiceTest {
                     @Override public int triedTtlSeconds() { return 300; }
                     @Override public int reconcileStuckAfterSeconds() { return 20; }
                     @Override public int reconcileBatchSize() { return 50; }
+                    @Override public int reconcileCooldownSeconds() { return 60; }
+                    @Override public int reconcileMaxAgeSeconds() { return 1800; }
                 };
             }
         };

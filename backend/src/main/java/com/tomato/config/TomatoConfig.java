@@ -82,6 +82,10 @@ public interface TomatoConfig {
         int reconcileStuckAfterSeconds();
         @WithDefault("50")
         int reconcileBatchSize();
+        @WithDefault("60")
+        int reconcileCooldownSeconds();
+        @WithDefault("1800")
+        int reconcileMaxAgeSeconds();
     }
 
     interface BatchingConfig {

@@ -39,6 +39,10 @@ public final class RedisKeys {
         return "dispatch:assigned:" + orderId;
     }
 
+    public static String dispatchReconcileCooldown(UUID orderId) {
+        return "dispatch:reconcile_cooldown:" + orderId;
+    }
+
     public static String riderActiveOrders(UUID riderId) {
         return "rider:active_orders:" + riderId;
     }

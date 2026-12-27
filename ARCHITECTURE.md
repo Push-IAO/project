@@ -182,7 +182,9 @@ sequenceDiagram
 
 - Runs on a **bounded virtual-thread executor** (`DISPATCH_WORKER_CONCURRENCY=4` + `Semaphore`) with clean `ShutdownEvent` draining so Hibernate never closes `EntityManagerFactory` mid-attempt.
 - Offers expire after `30s` (`DISPATCH_OFFER_TTL_SECONDS=30`). The `1s` sweeper commits DB `EXPIRED` updates **before** removing Redis deadlines (safe retry on DB errors). Unaccepted/declined orders re-enter `dispatch:retry_queue` (ZSET) and then `dispatch:orders`, expanding across `3, 6, 10, 20 km` (scanning up to `DISPATCH_MAX_CANDIDATES_PER_RADIUS=200` riders per radius, `DISPATCH_TRIED_TTL_SECONDS=300`) up to `DISPATCH_MAX_ATTEMPTS=10` before landing in `dispatch:dlq`.
-- A DB-backed **`@Scheduled(every = "15s")` reconciler** (`reconcileStuckOrdersAndOffers`) self-heals stranded state: expires any `PENDING` offer whose `expires_at <= now` (`FOR UPDATE SKIP LOCKED`) and cleans Redis, then finds `READY` orders with `rider_id IS NULL` and no live offer older than `20s` (covering DLQ'd orders and crashed-consumer PEL entries), clears `dispatch:tried:{orderId}`, and re-enqueues them.
+- A DB-backed **`@Scheduled(every = "15s")` reconciler** (`reconcileStuckOrdersAndOffers`) self-heals stranded state without keeping Neon awake or hot-looping when idle:
+  - Checks `riders:heartbeat` (`ZCOUNT`) and `dispatch:offer_deadlines` (`ZCARD`) first; when `0` riders are online and no deadlines exist (and the boot stale-offer sweep returned `0`), it performs **zero DB queries** so Neon Free can sleep.
+  - When active, it expires any `PENDING` offer whose `expires_at <= now` (`FOR UPDATE SKIP LOCKED`) and cleans Redis, then scans `READY` orders with `rider_id IS NULL` and no live offer within `[now - DISPATCH_RECONCILE_MAX_AGE_SECONDS, now - DISPATCH_RECONCILE_STUCK_AFTER_SECONDS]` (`1800s` / `20s`) using a rolling `ready_at` cursor (no head-of-line starvation behind `LIMIT 50`) and a per-order `SET NX EX 60` cooldown (`dispatch:reconcile_cooldown:{orderId}`).
 
 ### 4.3 Five-Layer Double-Booking & Over-Capacity Defense
 

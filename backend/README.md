@@ -56,7 +56,8 @@ src/main/java/com/tomato/
 | `DISPATCH_WORKER_CONCURRENCY` | `4` | Bounded virtual-thread dispatch workers |
 | `DISPATCH_STREAM_MAXLEN` / `DISPATCH_DLQ_MAXLEN` | `10000` / `2000` | Approximate `MAXLEN ~` cap keeping `25 MB` `noeviction` Valkey bounded |
 | `DISPATCH_MAX_CANDIDATES_PER_RADIUS` / `DISPATCH_TRIED_TTL_SECONDS` | `200` / `300` | Max riders scanned per radius (via chunked 1-RTT Lua) and `dispatch:tried` TTL |
-| `DISPATCH_RECONCILE_STUCK_AFTER_SECONDS` / `DISPATCH_RECONCILE_BATCH_SIZE` | `20` / `50` | `15s` DB reconciler threshold & batch limit rescuing DLQ/PEL/stale offers |
+| `DISPATCH_RECONCILE_STUCK_AFTER_SECONDS` / `DISPATCH_RECONCILE_BATCH_SIZE` | `20` / `50` | `15s` DB reconciler threshold & rolling-cursor page limit rescuing DLQ/PEL/stale offers |
+| `DISPATCH_RECONCILE_COOLDOWN_SECONDS` / `DISPATCH_RECONCILE_MAX_AGE_SECONDS` | `60` / `1800` | Per-order `SET NX EX` cooldown and max `READY` age window (reconciler skips DB when idle / skips re-queueing with `0` online riders) |
 | `JWT_SECRET` | *(required in prod)* | HS256 signing key (`>= 32` bytes); startup rejects blank/placeholder values outside `%dev`/`%test` |
 | `EVAL_MODE_ENABLED` | `false` | Enables `POST /api/eval/actors` |
 | `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC-SHA256 webhook verification secret |

@@ -5,12 +5,14 @@ import com.tomato.config.TomatoConfig;
 import com.tomato.repositories.DispatchOfferRepository;
 import com.tomato.repositories.DispatchOfferRepository.ExpiredOfferRef;
 import com.tomato.repositories.OrderRepository;
+import com.tomato.repositories.OrderRepository.StuckOrderRef;
 import com.tomato.utils.ParseUtils;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.sortedset.ScoreRange;
 import io.quarkus.redis.datasource.stream.StreamMessage;
 import io.quarkus.redis.datasource.stream.XReadGroupArgs;
+import io.quarkus.redis.datasource.value.SetArgs;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduled;
@@ -43,6 +45,10 @@ public class DispatchWorkerService {
     private static final Logger LOG = Logger.getLogger(DispatchWorkerService.class);
 
     private final AtomicBoolean running = new AtomicBoolean(false);
+    // Tracks whether an idle DB stale-offer sweep already returned 0 rows so Neon can sleep when idle.
+    private final AtomicBoolean idleDbSweepClean = new AtomicBoolean(false);
+    // Advances across pages of stuck READY orders to prevent head-of-line starvation behind LIMIT.
+    private volatile Instant reconcileCursor;
     private final String consumerPrefix = "worker-" + UUID.randomUUID().toString().substring(0, 8);
     private ExecutorService pollerExecutor;
     private ExecutorService taskExecutor;
@@ -222,10 +228,32 @@ public class DispatchWorkerService {
     void reconcileOnce(Instant now) {
         int batchSize = Math.max(1, config.dispatch().reconcileBatchSize());
         int stuckAfterSec = Math.max(5, config.dispatch().reconcileStuckAfterSeconds());
+        int cooldownSec = Math.max(1, config.dispatch().reconcileCooldownSeconds());
+        int maxAgeSec = Math.max(stuckAfterSec + 1, config.dispatch().reconcileMaxAgeSeconds());
+        long onlineSinceMs = now.toEpochMilli() - Math.max(1, config.dispatch().riderOfflineSeconds()) * 1000L;
+
+        long onlineRiders;
+        boolean hasOfferDeadlines;
+        try {
+            onlineRiders = countOnlineRiders(onlineSinceMs);
+            hasOfferDeadlines = onlineRiders > 0 || hasAnyOfferDeadlines();
+        } catch (RuntimeException e) {
+            if (running.get() && !isShutdownError(e)) {
+                LOG.warnf("Reconciler Redis pre-check failed: %s", e.getMessage());
+            }
+            return;
+        }
+
+        // Skip DB completely when no riders are online, no offers are pending, and boot sweep was clean.
+        if (onlineRiders == 0 && !hasOfferDeadlines && idleDbSweepClean.get()) {
+            return;
+        }
 
         List<ExpiredOfferRef> staleExpired;
+        boolean staleSweepSucceeded = false;
         try {
             staleExpired = persistStaleExpiredOffers(now, batchSize * 2);
+            staleSweepSucceeded = true;
         } catch (RuntimeException e) {
             if (running.get() && !isShutdownError(e)) {
                 LOG.warnf("Stale offer reconciliation failed: %s", e.getMessage());
@@ -236,9 +264,29 @@ public class DispatchWorkerService {
             cleanupOfferRedisKeys(ref.offerId(), ref.orderId(), ref.riderId());
         }
 
-        List<UUID> stuckOrders;
+        // Do not re-queue READY orders when zero riders are online to receive offers.
+        if (onlineRiders == 0) {
+            if (!hasOfferDeadlines && staleSweepSucceeded && staleExpired.isEmpty()) {
+                idleDbSweepClean.set(true);
+            }
+            if (!staleExpired.isEmpty()) {
+                LOG.infof("Reconciled dispatch state: expired=%d stale offer(s), re-queued=0 stuck READY order(s)",
+                        staleExpired.size());
+            }
+            return;
+        }
+
+        idleDbSweepClean.set(false);
+        Instant minReadyAt = now.minusSeconds(maxAgeSec);
+        Instant readyBefore = now.minusSeconds(stuckAfterSec);
+        Instant cursor = reconcileCursor;
+        Instant queryAfter = (cursor != null && cursor.isAfter(minReadyAt) && cursor.isBefore(readyBefore))
+                ? cursor
+                : minReadyAt;
+
+        List<StuckOrderRef> stuckOrders;
         try {
-            stuckOrders = loadStuckReadyOrderIds(now.minusSeconds(stuckAfterSec), now, batchSize);
+            stuckOrders = loadStuckReadyOrders(queryAfter, readyBefore, now, batchSize);
         } catch (RuntimeException e) {
             if (running.get() && !isShutdownError(e)) {
                 LOG.warnf("Stuck order reconciliation failed: %s", e.getMessage());
@@ -246,9 +294,23 @@ public class DispatchWorkerService {
             return;
         }
 
+        if (stuckOrders.size() == batchSize) {
+            Instant lastReadyAt = stuckOrders.get(stuckOrders.size() - 1).readyAt();
+            reconcileCursor = lastReadyAt;
+        } else {
+            reconcileCursor = null;
+        }
+
         int requeued = 0;
-        for (UUID orderId : stuckOrders) {
+        for (StuckOrderRef ref : stuckOrders) {
+            UUID orderId = ref.id();
             if (redis.key(String.class).exists(RedisKeys.dispatchAssigned(orderId))) {
+                continue;
+            }
+            String cooldownKey = RedisKeys.dispatchReconcileCooldown(orderId);
+            boolean acquired = redis.value(String.class)
+                    .setGet(cooldownKey, "1", new SetArgs().nx().ex(cooldownSec)) == null;
+            if (!acquired) {
                 continue;
             }
             redis.key(String.class).del(RedisKeys.dispatchTried(orderId));
@@ -259,6 +321,15 @@ public class DispatchWorkerService {
             LOG.infof("Reconciled dispatch state: expired=%d stale offer(s), re-queued=%d stuck READY order(s)",
                     staleExpired.size(), requeued);
         }
+    }
+
+    long countOnlineRiders(long onlineSinceMs) {
+        return redis.sortedSet(String.class)
+                .zcount(RedisKeys.RIDERS_HEARTBEAT, ScoreRange.from((double) onlineSinceMs, Double.POSITIVE_INFINITY));
+    }
+
+    boolean hasAnyOfferDeadlines() {
+        return redis.sortedSet(String.class).zcard(RedisKeys.DISPATCH_OFFER_DEADLINES) > 0;
     }
 
     private void promoteDueRetries(long nowMs) {
@@ -379,8 +450,8 @@ public class DispatchWorkerService {
         return QuarkusTransaction.requiringNew().call(() -> offerRepository.expireStalePendingOffersReturningRefs(now, limit));
     }
 
-    List<UUID> loadStuckReadyOrderIds(Instant readyBefore, Instant now, int limit) {
-        return QuarkusTransaction.requiringNew().call(() -> orderRepository.findStuckReadyOrderIds(readyBefore, now, limit));
+    List<StuckOrderRef> loadStuckReadyOrders(Instant readyAfter, Instant readyBefore, Instant now, int limit) {
+        return QuarkusTransaction.requiringNew().call(() -> orderRepository.findStuckReadyOrders(readyAfter, readyBefore, now, limit));
     }
 
     private void cleanupOfferRedisKeys(UUID offerId, UUID orderId, UUID riderId) {

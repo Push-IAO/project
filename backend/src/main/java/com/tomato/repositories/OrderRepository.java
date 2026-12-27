@@ -222,13 +222,17 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
         return updated == 1;
     }
 
-    // Reconciler query: finds READY orders stranded with no rider and no unexpired PENDING offer.
-    public List<UUID> findStuckReadyOrderIds(Instant readyBefore, Instant now, int limit) {
-        return getEntityManager().createNativeQuery("""
-                        SELECT o.id
+    public record StuckOrderRef(UUID id, Instant readyAt) {
+    }
+
+    // Reconciler query: finds READY orders within the active age window stranded with no rider and no unexpired PENDING offer.
+    public List<StuckOrderRef> findStuckReadyOrders(Instant readyAfter, Instant readyBefore, Instant now, int limit) {
+        List<Object[]> rows = getEntityManager().createNativeQuery("""
+                        SELECT o.id, COALESCE(o.ready_at, o.updated_at)
                         FROM orders o
                         WHERE o.status = 'READY'
                           AND o.rider_id IS NULL
+                          AND COALESCE(o.ready_at, o.updated_at) > :readyAfter
                           AND COALESCE(o.ready_at, o.updated_at) <= :readyBefore
                           AND NOT EXISTS (
                               SELECT 1 FROM dispatch_offers d
@@ -238,11 +242,15 @@ public class OrderRepository implements PanacheRepositoryBase<OrderEntity, UUID>
                           )
                         ORDER BY COALESCE(o.ready_at, o.updated_at) ASC
                         LIMIT :lim
-                        """, UUID.class)
+                        """, Object[].class)
+                .setParameter("readyAfter", Timestamp.from(readyAfter))
                 .setParameter("readyBefore", Timestamp.from(readyBefore))
                 .setParameter("now", Timestamp.from(now))
                 .setParameter("lim", Math.max(1, limit))
                 .getResultList();
+        return rows.stream()
+                .map(row -> new StuckOrderRef((UUID) row[0], toInstant(row[1])))
+                .toList();
     }
 
     private static Instant toInstant(Object value) {
