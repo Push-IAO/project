@@ -44,7 +44,7 @@ public class DispatchWorkerService {
 
     private static final Logger LOG = Logger.getLogger(DispatchWorkerService.class);
 
-    private final AtomicBoolean running = new AtomicBoolean(false);
+    final AtomicBoolean running = new AtomicBoolean(false);
     // Tracks whether an idle DB stale-offer sweep already returned 0 rows so Neon can sleep when idle.
     private final AtomicBoolean idleDbSweepClean = new AtomicBoolean(false);
     // Advances across pages of stuck READY orders to prevent head-of-line starvation behind LIMIT.

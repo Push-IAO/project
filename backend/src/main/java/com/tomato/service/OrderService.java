@@ -480,7 +480,7 @@ public class OrderService {
         });
     }
 
-    private void shrinkTerminalOrderRedisKeys(UUID orderId) {
+    void shrinkTerminalOrderRedisKeys(UUID orderId) {
         try {
             redis.key(String.class).del(RedisKeys.dispatchTried(orderId));
             redis.key(String.class).expire(RedisKeys.dispatchAssigned(orderId), TERMINAL_ASSIGNED_TTL_SECONDS);

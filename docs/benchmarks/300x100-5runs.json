@@ -1,0 +1,375 @@
+{
+  "summary": {
+    "target": "https://tomato-backend-latest.onrender.com",
+    "orders_per_run": 300,
+    "riders_per_run": 100,
+    "total_runs": 5,
+    "total_orders": 1500,
+    "total_delivered": 1500,
+    "total_errors": 1,
+    "total_double_booking_violations": 0,
+    "total_over_capacity_violations": 0,
+    "elapsed_seconds_avg": 162.5,
+    "elapsed_seconds_min": 87.73,
+    "elapsed_seconds_max": 290.92,
+    "webhook_p50_avg_ms": 794.3,
+    "offers_p50_avg_ms": 471.1,
+    "orders_p50_avg_ms": 990.5,
+    "accept_p50_avg_ms": 985.3,
+    "location_p50_avg_ms": 655.4
+  },
+  "runs": [
+    {
+      "run": 1,
+      "started_at": "2026-12-27T11:24:08.722Z",
+      "exit_code": 0,
+      "elapsed_seconds": 205.78,
+      "stats": {
+        "ordersCreated": 300,
+        "ordersPaid": 300,
+        "ordersAcceptedByRest": 300,
+        "ordersReady": 300,
+        "riderPings": 700,
+        "offersSeen": 330,
+        "offersAccepted": 300,
+        "ordersPickedUp": 300,
+        "ordersDelivered": 300,
+        "sseEvents": 30,
+        "errors": 0
+      },
+      "invariants": {
+        "double_booking_violations": 0,
+        "over_capacity_violations": 0,
+        "riders_tracked": 100,
+        "unique_orders_assigned": 300
+      },
+      "latency_ms": {
+        "evalActors": {
+          "count": 1,
+          "p50": 890.7,
+          "p95": 890.7,
+          "p99": 890.7
+        },
+        "orders": {
+          "count": 300,
+          "p50": 934.3,
+          "p95": 4047.8,
+          "p99": 7495.1
+        },
+        "webhook": {
+          "count": 300,
+          "p50": 689.6,
+          "p95": 3836.1,
+          "p99": 9643.2
+        },
+        "status": {
+          "count": 1200,
+          "p50": 855.7,
+          "p95": 4197.6,
+          "p99": 8575.6
+        },
+        "location": {
+          "count": 700,
+          "p50": 744.6,
+          "p95": 8095.4,
+          "p99": 11346.9
+        },
+        "offers": {
+          "count": 600,
+          "p50": 885.2,
+          "p95": 4687.5,
+          "p99": 7726.9
+        },
+        "accept": {
+          "count": 330,
+          "p50": 1090.3,
+          "p95": 4701.9,
+          "p99": 7154.2
+        }
+      },
+      "error_samples": []
+    },
+    {
+      "run": 2,
+      "started_at": "2026-12-27T11:27:38.612Z",
+      "exit_code": 0,
+      "elapsed_seconds": 290.92,
+      "stats": {
+        "ordersCreated": 300,
+        "ordersPaid": 300,
+        "ordersAcceptedByRest": 300,
+        "ordersReady": 300,
+        "riderPings": 899,
+        "offersSeen": 354,
+        "offersAccepted": 300,
+        "ordersPickedUp": 300,
+        "ordersDelivered": 300,
+        "sseEvents": 30,
+        "errors": 1
+      },
+      "invariants": {
+        "double_booking_violations": 0,
+        "over_capacity_violations": 0,
+        "riders_tracked": 100,
+        "unique_orders_assigned": 300
+      },
+      "latency_ms": {
+        "evalActors": {
+          "count": 1,
+          "p50": 3522.4,
+          "p95": 3522.4,
+          "p99": 3522.4
+        },
+        "orders": {
+          "count": 300,
+          "p50": 1423.5,
+          "p95": 5285.4,
+          "p99": 6495.7
+        },
+        "webhook": {
+          "count": 300,
+          "p50": 1288.9,
+          "p95": 3509.9,
+          "p99": 3685.2
+        },
+        "status": {
+          "count": 1200,
+          "p50": 1234,
+          "p95": 4048,
+          "p99": 6499.9
+        },
+        "location": {
+          "count": 900,
+          "p50": 1126.4,
+          "p95": 4330.7,
+          "p99": 5638.2
+        },
+        "offers": {
+          "count": 1200,
+          "p50": 238.2,
+          "p95": 3618.4,
+          "p99": 5160.2
+        },
+        "accept": {
+          "count": 354,
+          "p50": 1529.9,
+          "p95": 4507,
+          "p99": 6521.1
+        }
+      },
+      "error_samples": [
+        "location: 520"
+      ]
+    },
+    {
+      "run": 3,
+      "started_at": "2026-12-27T11:32:29.909Z",
+      "exit_code": 0,
+      "elapsed_seconds": 128.62,
+      "stats": {
+        "ordersCreated": 300,
+        "ordersPaid": 300,
+        "ordersAcceptedByRest": 300,
+        "ordersReady": 300,
+        "riderPings": 600,
+        "offersSeen": 326,
+        "offersAccepted": 300,
+        "ordersPickedUp": 300,
+        "ordersDelivered": 300,
+        "sseEvents": 30,
+        "errors": 0
+      },
+      "invariants": {
+        "double_booking_violations": 0,
+        "over_capacity_violations": 0,
+        "riders_tracked": 100,
+        "unique_orders_assigned": 300
+      },
+      "latency_ms": {
+        "evalActors": {
+          "count": 1,
+          "p50": 614.7,
+          "p95": 614.7,
+          "p99": 614.7
+        },
+        "orders": {
+          "count": 300,
+          "p50": 923.6,
+          "p95": 4170.1,
+          "p99": 7215.9
+        },
+        "webhook": {
+          "count": 300,
+          "p50": 715.5,
+          "p95": 3993.7,
+          "p99": 7385.9
+        },
+        "status": {
+          "count": 1200,
+          "p50": 784.6,
+          "p95": 4106.7,
+          "p99": 7221.2
+        },
+        "location": {
+          "count": 600,
+          "p50": 495.7,
+          "p95": 5661.1,
+          "p99": 6532.2
+        },
+        "offers": {
+          "count": 500,
+          "p50": 473.9,
+          "p95": 4925.5,
+          "p99": 5438.3
+        },
+        "accept": {
+          "count": 326,
+          "p50": 791.4,
+          "p95": 2111.4,
+          "p99": 5173.3
+        }
+      },
+      "error_samples": []
+    },
+    {
+      "run": 4,
+      "started_at": "2026-12-27T11:34:39.035Z",
+      "exit_code": 0,
+      "elapsed_seconds": 99.21,
+      "stats": {
+        "ordersCreated": 300,
+        "ordersPaid": 300,
+        "ordersAcceptedByRest": 300,
+        "ordersReady": 300,
+        "riderPings": 700,
+        "offersSeen": 305,
+        "offersAccepted": 300,
+        "ordersPickedUp": 300,
+        "ordersDelivered": 300,
+        "sseEvents": 29,
+        "errors": 0
+      },
+      "invariants": {
+        "double_booking_violations": 0,
+        "over_capacity_violations": 0,
+        "riders_tracked": 100,
+        "unique_orders_assigned": 300
+      },
+      "latency_ms": {
+        "evalActors": {
+          "count": 1,
+          "p50": 573.2,
+          "p95": 573.2,
+          "p99": 573.2
+        },
+        "orders": {
+          "count": 300,
+          "p50": 896.9,
+          "p95": 2811.2,
+          "p99": 3237.6
+        },
+        "webhook": {
+          "count": 300,
+          "p50": 685,
+          "p95": 2283.1,
+          "p99": 4268.3
+        },
+        "status": {
+          "count": 1200,
+          "p50": 599.2,
+          "p95": 2843.5,
+          "p99": 4657.8
+        },
+        "location": {
+          "count": 700,
+          "p50": 429.5,
+          "p95": 1551.2,
+          "p99": 3729.9
+        },
+        "offers": {
+          "count": 600,
+          "p50": 344.3,
+          "p95": 1207.7,
+          "p99": 1820.5
+        },
+        "accept": {
+          "count": 305,
+          "p50": 696.6,
+          "p95": 1663.4,
+          "p99": 3239.8
+        }
+      },
+      "error_samples": []
+    },
+    {
+      "run": 5,
+      "started_at": "2026-12-27T11:36:19.318Z",
+      "exit_code": 0,
+      "elapsed_seconds": 87.73,
+      "stats": {
+        "ordersCreated": 300,
+        "ordersPaid": 300,
+        "ordersAcceptedByRest": 300,
+        "ordersReady": 300,
+        "riderPings": 600,
+        "offersSeen": 300,
+        "offersAccepted": 300,
+        "ordersPickedUp": 300,
+        "ordersDelivered": 300,
+        "sseEvents": 30,
+        "errors": 0
+      },
+      "invariants": {
+        "double_booking_violations": 0,
+        "over_capacity_violations": 0,
+        "riders_tracked": 100,
+        "unique_orders_assigned": 300
+      },
+      "latency_ms": {
+        "evalActors": {
+          "count": 1,
+          "p50": 682.6,
+          "p95": 682.6,
+          "p99": 682.6
+        },
+        "orders": {
+          "count": 300,
+          "p50": 774,
+          "p95": 1693.8,
+          "p99": 1791
+        },
+        "webhook": {
+          "count": 300,
+          "p50": 592.5,
+          "p95": 1159.9,
+          "p99": 1481.2
+        },
+        "status": {
+          "count": 1200,
+          "p50": 692.8,
+          "p95": 1234.5,
+          "p99": 1395.8
+        },
+        "location": {
+          "count": 600,
+          "p50": 481,
+          "p95": 1266.5,
+          "p99": 1493.3
+        },
+        "offers": {
+          "count": 500,
+          "p50": 413.7,
+          "p95": 1405.6,
+          "p99": 1437.9
+        },
+        "accept": {
+          "count": 300,
+          "p50": 818.1,
+          "p95": 1375.4,
+          "p99": 1465.1
+        }
+      },
+      "error_samples": []
+    }
+  ]
+}

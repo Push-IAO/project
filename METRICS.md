@@ -196,6 +196,24 @@ Ran sequentially across **`7,800` cumulative orders** (`33m 52s` total) with **z
 - **Valkey telemetry (after `7,800` orders, zero flushes during ramp)**: **`4.47M / 25.00M` (`17.9%`, peak `4.84M`)**, `dispatch:dlq=0`, `13 / 50` clients, `dispatch:assigned=1,077` (`86%` already auto-expired!), `rider:meta=166` (`86%` already auto-expired!), `dispatch:tried=5` (live `READY` orders only), `dispatch:reconcile_cooldown=5`. *(Note: `dispatch:orders` capped at `10,049` indicating Render's env tab overrides `DISPATCH_STREAM_MAXLEN=10000`.)*
 - Both Neon `production` and `tomato-redis` cleaned back to `0` rows / `1.85M` (`1` key).
 
+### 5× Consecutive `300/100` Live Stability Suite (`f96b107`, No Flushes Between Runs)
+
+Raw JSON log: [docs/benchmarks/300x100-5runs.json](./docs/benchmarks/300x100-5runs.json).
+
+| Run | Elapsed | Delivered | Errors | DblBook / OverCap | `orders` p50 | `webhook` p50 | `location` p50 | `offers` p50 | `accept` p50 |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| **Run 1** | `205.78 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `934.3 ms` | `689.6 ms` | `744.6 ms` | `885.2 ms` | `1,090.3 ms` |
+| **Run 2** | `290.92 s` | `300 / 300` (`100%`) | `1`\* | `0 / 0` | `1,423.5 ms` | `1,288.9 ms` | `1,126.4 ms` | `238.2 ms` | `1,529.9 ms` |
+| **Run 3** | `128.62 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `923.6 ms` | `715.5 ms` | `495.7 ms` | `473.9 ms` | `791.4 ms` |
+| **Run 4** | `99.21 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `896.9 ms` | `685 ms` | `429.5 ms` | `344.3 ms` | `696.6 ms` |
+| **Run 5** | **`87.73 s`** | `300 / 300` (`100%`) | `0` | `0 / 0` | `774 ms` | `592.5 ms` | `481 ms` | `413.7 ms` | `818.1 ms` |
+| **Aggregate** | avg `162.5 s` | **`1,500 / 1,500` (`100%`)** | **`1`**\* | **`0 / 0`** | avg `990.5 ms` | avg `794.3 ms` | avg `655.4 ms` | avg `471.1 ms` | avg `985.3 ms` |
+
+\* *Single transient error on Run 2*: `location: 520` (1 Cloudflare edge origin error out of `3,400` location pings and `~16,000` total requests — `0` HTTP `500`s, `0` `429`s, `100%` order delivery).
+
+- **Direct Neon `production` check**: `orders=1,500`, `delivered=1,500`, `riders=500`, `pending_offers=0`, **`double_accepted_orders=0`**, **`over_capacity_riders=0`**, **`rider_counter_violations=0`**.
+- **Post-suite Valkey footprint (zero flushes between runs)**: **`2.66M / 25.00M` (`10.6%`)**, `dispatch:dlq=0`, `dispatch:tried=0`, `dispatch:assigned=833` (`44%` already auto-expired), `rider:meta=400`, `13 / 50` clients. Cleaned back to `0` Neon rows / `1.87M` Valkey (`1` key).
+
 ### Daily Request & Order Capacity (Derived from Measured Live Render Data)
 
 | Scenario (Render Free `0.1 vCPU`, `512 MB`, Neon Free, Valkey `25 MB`) | Sustained Rate | Flat 24h Ceiling | Realistic w/ 3–4× Peak Headroom |
@@ -286,7 +304,7 @@ Captured before single-tx webhooks, connection-free dispatch, `rider:pending_off
 
 | Suite | Result | What It Covers |
 | --- | --- | --- |
-| **Offline Unit Tests** (JDK 25) | **`71 / 71`** *(0 warnings)* | State machine, HMAC, UUIDv7, ETA, batching, surge, `AiCallGuard`, `OrderAccessPolicy`, `ParseUtils`, `ActiveOrderCoords`, `DelayClassifierService`, exception mappers, filters, `RateLimitFilter` exemptions & limits, `PaymentWebhookService` auto-accept, `OrderService` idempotent `ACCEPTED`, `DispatchQueueService` `MAXLEN ~`, `RESERVE_RIDER_OFFER` Lua contract, `RedisBatchHelpersUnitTest` (chunked Lua batching), `DispatchReliabilityUnitTest` (reconciler idle gate, cooldown, cursor, max-age, JWT hardening, `NOGROUP` auto-recovery), `RedisHygieneServiceTest` (`INFO memory` guard, soft `XTRIM`, selective L1 purge) |
+| **Offline Unit Tests** (JDK 25) | **`103 / 103`** *(0 warnings)* | State machine, HMAC, UUIDv7, ETA, batching, surge, `AiCallGuard`, `OrderAccessPolicy`, `ParseUtils`, `ActiveOrderCoords`, `DelayClassifierService`, exception mappers, filters, `RateLimitFilter`, `PaymentWebhookService` (`5` new tests), `OrderService` (`6` new tests), `OfferService` (`7` new tests), `SupportService` (`4` new tests), `RiderLocationService` (`4` new tests), `SurgeService` (`3` new tests), `DispatchQueueService` `MAXLEN ~`, `RESERVE_RIDER_OFFER` Lua contract, `RedisBatchHelpersUnitTest`, `DispatchReliabilityUnitTest` (`+3` message/retry/DLQ tests), `RedisHygieneServiceTest` |
 | **`LiveBonusFeaturesIntegrationTest`** | **`2 / 2`** | Route batching (`batch_group_id`) & surge-aware scoring |
 | **`LiveDispatchRaceIntegrationTest`** | **`8 / 8`** | `V3` single pending offer, 8-way `atomicAssignRider`, capacity=2 under 6 orders, pending offers counting toward capacity, parallel dispatch workers, duplicate accept retries, concurrent duplicate `POST /orders`, ping/sweep race |
 | **`LiveEndToEndIntegrationTest`** | **`8 / 8`** | Full order → webhook auto-accept → idempotent `ACCEPTED` → dispatch → SSE → offline eviction → AI support |

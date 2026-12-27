@@ -443,7 +443,7 @@ Registry source of truth: [RedisScripts.java](./backend/src/main/java/com/tomato
   - Multi-stage build on `ubi10-quarkus-mandrel-builder-image:jdk-25` → `ubi10-quarkus-micro-image:2.0` (`227 MB` final image, non-root UID `1001`).
   - Build flags: `-O2` (configurable via `NATIVE_OPT_LEVEL`), `-R:MaxHeapSize=256m`, `-R:MinHeapSize=64m`, `--initialize-at-run-time=com.tomato.utils.UuidV7`, `-Dio.netty.maxDirectMemory=67108864`.
 - **Backend CI/CD ([ci-native-docker.yml](./.github/workflows/ci-native-docker.yml))**:
-  - Job 1: `Unit Tests (JDK 25)` — runs `71` unit tests on every push/PR touching `backend/**`.
+  - Job 1: `Unit Tests (JDK 25)` — runs `103` unit tests on every push/PR touching `backend/**`.
   - Job 2: `Build, Verify & Push Native Image` (`timeout-minutes: 25`) — BuildKit `.m2` cache mount, `NATIVE_BUILD_XMX=8g`, GHA cache `mode=min`, starts an ephemeral `redis:8-alpine` + `512 MB` native container verifying `/q/health/live`, `/q/health/ready` (`PONG`), `/q/openapi`, `/docs/`, `401` JSON reflection, memory usage, and clean SIGTERM logs before pushing to Docker Hub (`:latest` and `:<short-sha>`).
 - **Connection Pool Safety on Render Key Value Free (`50` max connections)**:
   - `REDIS_MAX_POOL_SIZE=12` (with `2` Pub/Sub/overhead connections) → during zero-downtime rolling deploys, `2 × (12 + 2) = 28 << 50`.

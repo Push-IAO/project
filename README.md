@@ -77,6 +77,17 @@ flowchart LR
 - **Bonus Features**: Route batching (`batch_group_id`), surge-aware assignment (`GET /api/ops/surge`), and atomic Lua Redis rate limiting (`429 RATE_LIMITED`).
 - **Mobile App & In-App Self-Update**: Expo SDK 58 + NativeWind v4 mobile replica in [`mobile/`](./mobile/) with download cards directly on the web console (`#download`). On Android, every CI release triggers a local push notification + in-app **Update Now** popup that streams the new APK with progress, validates signing certificates, and launches the Android package installer in place (`FileProvider` + `REQUEST_INSTALL_PACKAGES`). See [mobile/README.md](./mobile/README.md).
 
+## Key design answers
+**No double assignment:** Redis reserves a rider slot atomically. Postgres then
+assigns only if the order is READY with no rider, and the rider is under capacity.
+Unique indexes allow one pending and one accepted offer per order.
+
+**Late accept:** an offer lasts 30s. A later accept gets 409 OFFER_UNAVAILABLE.
+The order is queued again for dispatch.
+
+**Location scaling:** rider pings are handled in Redis, which keeps them fast.
+Next step: split location data by city.
+
 ## Build & Test
 
 ```powershell

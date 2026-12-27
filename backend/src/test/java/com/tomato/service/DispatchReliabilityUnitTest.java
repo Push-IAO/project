@@ -9,6 +9,8 @@ import io.quarkus.redis.datasource.keys.KeyCommands;
 import io.quarkus.redis.datasource.set.SetCommands;
 import io.quarkus.redis.datasource.sortedset.ScoreRange;
 import io.quarkus.redis.datasource.sortedset.SortedSetCommands;
+import io.quarkus.redis.datasource.stream.StreamCommands;
+import io.quarkus.redis.datasource.stream.StreamMessage;
 import io.quarkus.redis.datasource.value.ValueCommands;
 import org.junit.jupiter.api.Test;
 
@@ -129,7 +131,7 @@ class DispatchReliabilityUnitTest {
         }
     }
 
-    private static final class RecordingQueueService extends DispatchQueueService {
+    private static class RecordingQueueService extends DispatchQueueService {
         final List<UUID> enqueued = new ArrayList<>();
         int ensureGroupCalls = 0;
 
@@ -456,5 +458,114 @@ class DispatchReliabilityUnitTest {
         // Unrelated transient errors do not invoke ensureConsumerGroup.
         worker.handlePollError(new RuntimeException("connection reset"));
         assertEquals(2, queue.ensureGroupCalls);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void processMessageAcksAndDropsMissingOrMalformedOrderId() {
+        List<String> acked = new ArrayList<>();
+        StreamCommands<String, String, String> streamCmds = (StreamCommands<String, String, String>) Proxy.newProxyInstance(
+                StreamCommands.class.getClassLoader(),
+                new Class<?>[]{StreamCommands.class},
+                (p, m, args) -> {
+                    if ("xack".equals(m.getName())) {
+                        acked.add(args[2] instanceof String[] arr ? arr[0] : (String) args[2]);
+                        return 1;
+                    }
+                    return null;
+                }
+        );
+        DispatchWorkerService worker = new DispatchWorkerService();
+        worker.running.set(true);
+        worker.redis = (RedisDataSource) Proxy.newProxyInstance(
+                RedisDataSource.class.getClassLoader(),
+                new Class<?>[]{RedisDataSource.class},
+                (p, m, args) -> "stream".equals(m.getName()) ? streamCmds : null
+        );
+        worker.attemptService = new DispatchAttemptService() {
+            @Override
+            public void dispatchOrder(UUID orderId, int attempt) {
+                throw new AssertionError("Should never dispatch malformed order_id");
+            }
+        };
+
+        worker.processMessage(new StreamMessage<>(RedisKeys.DISPATCH_STREAM, "1-0", Map.of()));
+        worker.processMessage(new StreamMessage<>(RedisKeys.DISPATCH_STREAM, "2-0", Map.of("order_id", "not-a-uuid")));
+        assertEquals(List.of("1-0", "2-0"), acked);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void processMessageSchedulesRetryBelowMaxAttemptsAndDlqAtMaxAttempts() {
+        List<String> retries = new ArrayList<>();
+        List<String> dlqs = new ArrayList<>();
+        List<String> acked = new ArrayList<>();
+        UUID orderId = UUID.randomUUID();
+
+        StreamCommands<String, String, String> streamCmds = (StreamCommands<String, String, String>) Proxy.newProxyInstance(
+                StreamCommands.class.getClassLoader(),
+                new Class<?>[]{StreamCommands.class},
+                (p, m, args) -> {
+                    if ("xack".equals(m.getName())) {
+                        acked.add(args[2] instanceof String[] arr ? arr[0] : (String) args[2]);
+                        return 1;
+                    }
+                    return null;
+                }
+        );
+
+        DispatchWorkerService worker = new DispatchWorkerService();
+        worker.running.set(true);
+        worker.config = testConfig("a-very-strong-random-test-secret-key-32+bytes");
+        worker.redis = (RedisDataSource) Proxy.newProxyInstance(
+                RedisDataSource.class.getClassLoader(),
+                new Class<?>[]{RedisDataSource.class},
+                (p, m, args) -> "stream".equals(m.getName()) ? streamCmds : null
+        );
+        worker.attemptService = new DispatchAttemptService() {
+            @Override
+            public void dispatchOrder(UUID oid, int attempt) {
+                throw new RuntimeException("transient failure");
+            }
+        };
+        worker.queueService = new RecordingQueueService() {
+            @Override
+            public void scheduleRetry(UUID oid, int nextAttempt, long runAtMs) {
+                retries.add(oid + ":" + nextAttempt);
+            }
+            @Override
+            public void sendToDlq(UUID oid, int attempt, String reason) {
+                dlqs.add(oid + ":" + attempt);
+            }
+        };
+
+        worker.processMessage(new StreamMessage<>(RedisKeys.DISPATCH_STREAM, "10-0", Map.of("order_id", orderId.toString(), "attempt", "3")));
+        worker.processMessage(new StreamMessage<>(RedisKeys.DISPATCH_STREAM, "11-0", Map.of("order_id", orderId.toString(), "attempt", "10")));
+
+        assertEquals(List.of(orderId + ":4"), retries);
+        assertEquals(List.of(orderId + ":10"), dlqs);
+        assertEquals(List.of("10-0", "11-0"), acked);
+    }
+
+    @Test
+    void expireDueOffersIgnoresMalformedMembersAndEmptySweep() {
+        FakeRedisState state = new FakeRedisState();
+        state.deadlines.add("bad-member");
+        state.deadlines.add("not-uuid:not-uuid:not-uuid");
+        RecordingQueueService queue = new RecordingQueueService();
+
+        DispatchWorkerService worker = new DispatchWorkerService() {
+            @Override
+            int persistExpiredOffers(List<UUID> offerIds, Instant now) {
+                throw new AssertionError("Should not hit DB for malformed deadlines");
+            }
+        };
+        worker.config = testConfig("a-very-strong-random-test-secret-key-32+bytes");
+        worker.redis = state.dataSource();
+        worker.queueService = queue;
+
+        worker.expireDueOffers(System.currentTimeMillis());
+        assertTrue(state.deadlines.isEmpty());
+        assertTrue(queue.enqueued.isEmpty());
     }
 }
