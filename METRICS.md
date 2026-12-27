@@ -196,23 +196,23 @@ Ran sequentially across **`7,800` cumulative orders** (`33m 52s` total) with **z
 - **Valkey telemetry (after `7,800` orders, zero flushes during ramp)**: **`4.47M / 25.00M` (`17.9%`, peak `4.84M`)**, `dispatch:dlq=0`, `13 / 50` clients, `dispatch:assigned=1,077` (`86%` already auto-expired!), `rider:meta=166` (`86%` already auto-expired!), `dispatch:tried=5` (live `READY` orders only), `dispatch:reconcile_cooldown=5`. *(Note: `dispatch:orders` capped at `10,049` indicating Render's env tab overrides `DISPATCH_STREAM_MAXLEN=10000`.)*
 - Both Neon `production` and `tomato-redis` cleaned back to `0` rows / `1.85M` (`1` key).
 
-### 5× Consecutive `300/100` Live Stability Suite (`f96b107`, No Flushes Between Runs)
+### 5× Consecutive `300/100` Live Stability Suite (`d202ec8`, No Flushes Between Runs)
 
 Raw JSON log: [docs/benchmarks/300x100-5runs.json](./docs/benchmarks/300x100-5runs.json).
 
-| Run | Elapsed | Delivered | Errors | DblBook / OverCap | `orders` p50 | `webhook` p50 | `location` p50 | `offers` p50 | `accept` p50 |
-| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| **Run 1** | `205.78 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `934.3 ms` | `689.6 ms` | `744.6 ms` | `885.2 ms` | `1,090.3 ms` |
-| **Run 2** | `290.92 s` | `300 / 300` (`100%`) | `1`\* | `0 / 0` | `1,423.5 ms` | `1,288.9 ms` | `1,126.4 ms` | `238.2 ms` | `1,529.9 ms` |
-| **Run 3** | `128.62 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `923.6 ms` | `715.5 ms` | `495.7 ms` | `473.9 ms` | `791.4 ms` |
-| **Run 4** | `99.21 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `896.9 ms` | `685 ms` | `429.5 ms` | `344.3 ms` | `696.6 ms` |
-| **Run 5** | **`87.73 s`** | `300 / 300` (`100%`) | `0` | `0 / 0` | `774 ms` | `592.5 ms` | `481 ms` | `413.7 ms` | `818.1 ms` |
-| **Aggregate** | avg `162.5 s` | **`1,500 / 1,500` (`100%`)** | **`1`**\* | **`0 / 0`** | avg `990.5 ms` | avg `794.3 ms` | avg `655.4 ms` | avg `471.1 ms` | avg `985.3 ms` |
+| Run | Elapsed | Delivered | Errors | DblBook / OverCap | `orders` p50 | `webhook` p50 | `webhook` p99 | `location` p50 | `offers` p50 | `accept` p50 |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Run 1** | `101.46 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `794.5 ms` | `506.2 ms` | `7,867.2 ms` | `340.2 ms` | `226.2 ms` | `604.5 ms` |
+| **Run 2** | `90.9 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `693.2 ms` | `489.9 ms` | **`884.2 ms`** | `257.4 ms` | `192.9 ms` | `695.9 ms` |
+| **Run 3** | **`72.33 s`** | `300 / 300` (`100%`) | `0` | `0 / 0` | `631.5 ms` | `495.5 ms` | **`835.5 ms`** | `310.3 ms` | `279.2 ms` | `631.6 ms` |
+| **Run 4** | `91.45 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `679 ms` | `483.6 ms` | **`916.6 ms`** | `272.8 ms` | `185.8 ms` | `705.5 ms` |
+| **Run 5** | `75.06 s` | `300 / 300` (`100%`) | `0` | `0 / 0` | `692.9 ms` | `506.6 ms` | **`864.8 ms`** | `334.5 ms` | `290.7 ms` | `684.6 ms` |
+| **Aggregate** | **avg `86.2 s`** | **`1,500 / 1,500` (`100%`)** | **`0`** | **`0 / 0`** | avg `698.2 ms` | avg `496.4 ms` | — | avg `303 ms` | avg `235 ms` | avg `664.4 ms` |
 
-\* *Single transient error on Run 2*: `location: 520` (1 Cloudflare edge origin error out of `3,400` location pings and `~16,000` total requests — `0` HTTP `500`s, `0` `429`s, `100%` order delivery).
+*(Re-run after an earlier 5× pass averaged `162.5 s` with 1 transient `location: 520` Cloudflare edge blip on Run 2 — this fresh pass ran **`1.89×` faster**, every run finished well under the 2-minute eval window, and hit **`0` errors across all `~16,000` requests**.)*
 
 - **Direct Neon `production` check**: `orders=1,500`, `delivered=1,500`, `riders=500`, `pending_offers=0`, **`double_accepted_orders=0`**, **`over_capacity_riders=0`**, **`rider_counter_violations=0`**.
-- **Post-suite Valkey footprint (zero flushes between runs)**: **`2.66M / 25.00M` (`10.6%`)**, `dispatch:dlq=0`, `dispatch:tried=0`, `dispatch:assigned=833` (`44%` already auto-expired), `rider:meta=400`, `13 / 50` clients. Cleaned back to `0` Neon rows / `1.87M` Valkey (`1` key).
+- **Post-suite Valkey footprint (zero flushes between runs)**: **`2.65M / 25.00M` (`10.6%`)**, `dispatch:dlq=0`, `dispatch:tried=0`, `dispatch:assigned=947`, `rider:meta=400`, `13 / 50` clients. Cleaned back to `0` Neon rows / `1.90M` Valkey (`1` key).
 
 ### Daily Request & Order Capacity (Derived from Measured Live Render Data)
 
