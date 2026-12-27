@@ -246,63 +246,44 @@ sequenceDiagram
 All primary keys are application-assigned **monotonic RFC 9562 `UUIDv7`**, enabling Hibernate JDBC insert batching (`statement-batch-size: 50`, `reWriteBatchedInserts=true`) and preventing random B-tree index page splits.
 
 ```mermaid
-erDiagram
-    actors ||--o| restaurants : "is"
-    actors ||--o| riders : "is"
-    actors ||--o{ orders : "places (customer_id)"
-    restaurants ||--o{ orders : "fulfills"
-    riders ||--o{ orders : "delivers (nullable)"
-    orders ||--o{ order_items : "contains"
-    orders ||--o{ order_status_history : "logs"
-    orders ||--o{ dispatch_offers : "offered via"
-    riders ||--o{ dispatch_offers : "receives"
-    orders ||--o{ idempotency_keys : "created by"
-    orders ||--o{ payment_events : "paid by"
-    orders ||--o| delay_classifications : "classified as"
+flowchart LR
+    actors["actors (PK id)"]
+    restaurants["restaurants (PK id)"]
+    riders["riders (PK id)"]
+    orders["orders (PK id)"]
+    order_items["order_items (FK order_id)"]
+    order_status_history["order_status_history (FK order_id)"]
+    dispatch_offers["dispatch_offers (FK order_id, rider_id)"]
+    payment_events["payment_events (UK event_id)"]
+    idempotency_keys["idempotency_keys (UK actor_id, key)"]
+    delay_classifications["delay_classifications (FK order_id)"]
 
-    actors {
-        uuid id PK
-        varchar email UK
-        varchar role
-    }
-    riders {
-        uuid id PK
-        int capacity
-        int active_orders
-        boolean online
-        bigint version
-    }
-    orders {
-        uuid id PK
-        varchar status
-        varchar payment_status
-        numeric total
-        uuid batch_group_id
-        numeric surge_multiplier
-        bigint version
-    }
-    dispatch_offers {
-        uuid id PK
-        uuid order_id FK
-        uuid rider_id FK
-        varchar status
-        timestamptz expires_at
-        uuid batch_group_id
-        double route_detour_km
-        numeric surge_multiplier
-    }
-    payment_events {
-        uuid id PK
-        varchar event_id UK
-        varchar status
-    }
-    idempotency_keys {
-        uuid id PK
-        uuid actor_id
-        varchar idempotency_key
-        char request_hash
-    }
+    actors -->|"1 to 0..1"| restaurants
+    actors -->|"1 to 0..1"| riders
+    actors -->|"customer_id"| orders
+    restaurants -->|"fulfills"| orders
+    riders -->|"delivers"| orders
+    orders -->|"contains"| order_items
+    orders -->|"logs"| order_status_history
+    orders -->|"offered via"| dispatch_offers
+    riders -->|"receives"| dispatch_offers
+    orders -->|"created by"| idempotency_keys
+    orders -->|"paid by"| payment_events
+    orders -->|"classified as"| delay_classifications
 ```
+
+| Table | Key Columns & Constraints |
+| --- | --- |
+| `actors` | `id` (PK), `email` (UK), `role` |
+| `restaurants` | `id` (PK/FK → `actors`), `name`, `lat`, `lng` |
+| `riders` | `id` (PK/FK → `actors`), `capacity`, `active_orders` (`CHECK 0..capacity`), `online`, `version` |
+| `orders` | `id` (PK), `customer_id`, `restaurant_id`, `rider_id` (nullable), `status`, `payment_status`, `total`, `batch_group_id`, `surge_multiplier`, `version` |
+| `order_items` | `id` (PK), `order_id` (FK → `orders`) |
+| `order_status_history` | `id` (PK), `order_id` (FK → `orders`), `from_status`, `to_status` |
+| `dispatch_offers` | `id` (PK), `order_id` (FK), `rider_id` (FK), `status`, `expires_at`, `batch_group_id`, `route_detour_km`, `surge_multiplier`, partial UKs (`V1` accepted, `V1` pair, `V3` pending order) |
+| `payment_events` | `id` (PK), `event_id` (UK), `order_id` (FK), `status` |
+| `idempotency_keys` | `id` (PK), `actor_id`, `idempotency_key`, `request_hash`, `order_id` (FK) |
+| `delay_classifications` | `id` (PK), `order_id` (FK → `orders`) |
 
 ### 5.2 Complete Redis (Valkey 8.1) Workload Registry
 
