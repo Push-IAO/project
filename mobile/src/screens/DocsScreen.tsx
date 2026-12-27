@@ -1,9 +1,18 @@
 import * as Clipboard from 'expo-clipboard'
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Linking, Pressable, ScrollView, Text, TextInput, View } from 'react-native'
 import { API_BASE_URL } from '../lib/api'
-import { filterDocs, getDocById, resolveRelativeDocLink } from '../lib/docsIndex'
+import {
+  type DocSource,
+  fetchLiveDoc,
+  filterDocs,
+  getDocById,
+  loadCachedDoc,
+  resolveRelativeDocLink,
+  resolveRepoRawUrl,
+} from '../lib/docsIndex'
 import { useAppStore } from '../lib/store'
+import { MarkdownImage, MermaidDiagram } from '../components/DocDiagram'
 import { IconCopy, IconExternal, IconSearch } from '../components/Icons'
 
 const REPO_BLOB_BASE = 'https://github.com/Push-IAO/project/blob/main'
@@ -14,6 +23,7 @@ type Block =
   | { kind: 'li'; text: string; ordered: boolean }
   | { kind: 'quote'; text: string }
   | { kind: 'code'; lang: string; code: string }
+  | { kind: 'image'; alt: string; src: string }
   | { kind: 'table'; rows: string[][] }
   | { kind: 'hr' }
 
@@ -42,6 +52,14 @@ function parseMarkdownBlocks(raw: string): Block[] {
       }
       i++
       blocks.push({ kind: 'code', lang, code: codeLines.join('\n') })
+      continue
+    }
+
+    // Standalone Markdown image: ![alt](src)
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/)
+    if (imgMatch) {
+      blocks.push({ kind: 'image', alt: imgMatch[1], src: imgMatch[2] })
+      i++
       continue
     }
 
@@ -152,10 +170,32 @@ export function DocsScreen() {
   const { activeDocId, setActiveDocId } = useAppStore()
   const [query, setQuery] = useState('')
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null)
+  const [docContentMap, setDocContentMap] = useState<Record<string, { content: string; source: DocSource }>>({})
+  const [refreshing, setRefreshing] = useState(false)
 
   const matchingDocs = useMemo(() => filterDocs(query), [query])
   const currentDoc = useMemo(() => getDocById(activeDocId), [activeDocId])
-  const blocks = useMemo(() => parseMarkdownBlocks(currentDoc.content), [currentDoc.content])
+  const liveEntry = docContentMap[currentDoc.id]
+  const activeContent = liveEntry?.content ?? currentDoc.content
+  const activeSource: DocSource = liveEntry?.source ?? 'bundled'
+  const blocks = useMemo(() => parseMarkdownBlocks(activeContent), [activeContent])
+
+  const syncCurrentDoc = useCallback(async () => {
+    setRefreshing(true)
+    const cached = await loadCachedDoc(currentDoc.id)
+    if (cached) {
+      setDocContentMap((prev) =>
+        prev[currentDoc.id]?.source === 'live' ? prev : { ...prev, [currentDoc.id]: { content: cached, source: 'cached' } },
+      )
+    }
+    const fetched = await fetchLiveDoc(currentDoc)
+    setDocContentMap((prev) => ({ ...prev, [currentDoc.id]: fetched }))
+    setRefreshing(false)
+  }, [currentDoc])
+
+  useEffect(() => {
+    void syncCurrentDoc()
+  }, [syncCurrentDoc])
 
   async function copyCode(code: string, idx: number) {
     await Clipboard.setStringAsync(code)
@@ -241,12 +281,43 @@ export function DocsScreen() {
         <View className="rounded-2xl border border-espresso/12 bg-linen p-4">
           <View className="flex-row flex-wrap items-center justify-between gap-2 border-b border-espresso/10 pb-3">
             <View className="flex-1">
-              <Text className="text-[11px] font-semibold uppercase tracking-wide text-mineral">
-                {currentDoc.group} · {currentDoc.sourcePath}
-              </Text>
+              <View className="flex-row flex-wrap items-center gap-1.5">
+                <Text className="text-[11px] font-semibold uppercase tracking-wide text-mineral">
+                  {currentDoc.group} · {currentDoc.sourcePath}
+                </Text>
+                <View
+                  className={`rounded-full px-1.5 py-0.5 ${
+                    activeSource === 'live'
+                      ? 'bg-emerald-700/15'
+                      : activeSource === 'cached'
+                        ? 'bg-saffron/20'
+                        : 'bg-espresso/10'
+                  }`}
+                >
+                  <Text
+                    className={`text-[9px] font-semibold uppercase ${
+                      activeSource === 'live'
+                        ? 'text-emerald-800'
+                        : activeSource === 'cached'
+                          ? 'text-espresso'
+                          : 'text-mineral'
+                    }`}
+                  >
+                    {refreshing ? 'Syncing…' : activeSource}
+                  </Text>
+                </View>
+              </View>
               <Text className="mt-0.5 text-lg font-semibold text-espresso">{currentDoc.title}</Text>
             </View>
             <View className="flex-row gap-2">
+              <Pressable
+                onPress={() => void syncCurrentDoc()}
+                className="flex-row items-center gap-1 rounded-lg border border-espresso/15 bg-sand px-2.5 py-1.5"
+              >
+                <Text className="text-[11px] font-semibold text-espresso">
+                  {refreshing ? '…' : 'Refresh'}
+                </Text>
+              </Pressable>
               <Pressable
                 onPress={() => void Linking.openURL(`${REPO_BLOB_BASE}/${currentDoc.sourcePath}`)}
                 className="flex-row items-center gap-1 rounded-lg border border-espresso/15 bg-sand px-2.5 py-1.5"
@@ -310,6 +381,9 @@ export function DocsScreen() {
                     </View>
                   )
                 case 'code':
+                  if (block.lang.toLowerCase() === 'mermaid') {
+                    return <MermaidDiagram key={idx} code={block.code} />
+                  }
                   return (
                     <View key={idx} className="overflow-hidden rounded-xl bg-basalt">
                       <View className="flex-row items-center justify-between border-b border-white/10 px-3 py-1.5">
@@ -333,6 +407,14 @@ export function DocsScreen() {
                       </ScrollView>
                     </View>
                   )
+                case 'image':
+                  return (
+                    <MarkdownImage
+                      key={idx}
+                      alt={block.alt}
+                      uri={resolveRepoRawUrl(block.src, currentDoc.sourcePath)}
+                    />
+                  )
                 case 'table':
                   return (
                     <ScrollView key={idx} horizontal className="rounded-xl border border-espresso/15">
@@ -344,16 +426,30 @@ export function DocsScreen() {
                               rIdx === 0 ? 'bg-sand' : rIdx % 2 === 0 ? 'bg-sand/25' : 'bg-linen'
                             }`}
                           >
-                            {row.map((cell, cIdx) => (
-                              <Text
-                                key={`c-${cIdx}`}
-                                className={`w-36 px-2.5 py-2 text-[11px] ${
-                                  rIdx === 0 ? 'font-semibold text-espresso' : 'text-mineral'
-                                }`}
-                              >
-                                {cleanInlineMarkdown(cell)}
-                              </Text>
-                            ))}
+                            {row.map((cell, cIdx) => {
+                              const cellImg = cell.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/)
+                              if (cellImg) {
+                                return (
+                                  <View key={`c-${cIdx}`} className="w-56 p-2">
+                                    <MarkdownImage
+                                      alt={cellImg[1]}
+                                      uri={resolveRepoRawUrl(cellImg[2], currentDoc.sourcePath)}
+                                      compact
+                                    />
+                                  </View>
+                                )
+                              }
+                              return (
+                                <Text
+                                  key={`c-${cIdx}`}
+                                  className={`w-36 px-2.5 py-2 text-[11px] ${
+                                    rIdx === 0 ? 'font-semibold text-espresso' : 'text-mineral'
+                                  }`}
+                                >
+                                  {cleanInlineMarkdown(cell)}
+                                </Text>
+                              )
+                            })}
                           </View>
                         ))}
                       </View>

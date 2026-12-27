@@ -1,4 +1,10 @@
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import { DOCS_BUNDLE } from '../generated-docs/docsBundle'
+
+const RAW_REPO_BASE = 'https://raw.githubusercontent.com/Push-IAO/project/main'
+const DOC_CACHE_PREFIX = 'tomato:doc:v1:'
+
+export type DocSource = 'live' | 'cached' | 'bundled'
 
 export type DocId =
   | 'overview'
@@ -42,7 +48,7 @@ export const DOCS: DocEntry[] = [
     title: 'Backend Decisions',
     group: 'Engineering',
     sourcePath: 'BACKEND_DECISIONS.md',
-    summary: 'Chronological log of all 18 backend issues, fixes, and unique design choices.',
+    summary: 'Chronological log of all 23 backend issues, fixes, and unique design choices.',
     content: DOCS_BUNDLE.decisions ?? '',
   },
   {
@@ -50,7 +56,7 @@ export const DOCS: DocEntry[] = [
     title: 'Live Metrics',
     group: 'Engineering',
     sourcePath: 'METRICS.md',
-    summary: 'Verified 200/100, native 50/50, 19/19 live suite, and 300/100 load results.',
+    summary: 'Verified 100/100–1,200/100 live Render ramp (7,800 orders, 0 errors), native footprint & tests.',
     content: DOCS_BUNDLE.metrics ?? '',
   },
   {
@@ -124,6 +130,66 @@ export function resolveRelativeDocLink(href: string, currentSourcePath: string):
     if (FILE_TO_DOC_ID[prefix + clean]) return FILE_TO_DOC_ID[prefix + clean]
   }
   return null
+}
+
+function normalizeRelativePath(href: string, currentSourcePath: string): string {
+  const cleanHref = href.split('#')[0].split('?')[0]
+  const baseParts = currentSourcePath.includes('/')
+    ? currentSourcePath.slice(0, currentSourcePath.lastIndexOf('/')).split('/').filter(Boolean)
+    : []
+  const relParts = cleanHref.split('/')
+  const stack = cleanHref.startsWith('/') ? [] : [...baseParts]
+  for (const part of relParts) {
+    if (!part || part === '.') continue
+    if (part === '..') stack.pop()
+    else stack.push(part)
+  }
+  return stack.join('/')
+}
+
+export function resolveRepoRawUrl(href: string, currentSourcePath: string): string {
+  if (/^https?:\/\//i.test(href)) return href
+  const norm = normalizeRelativePath(href, currentSourcePath)
+  return `${RAW_REPO_BASE}/${norm}`
+}
+
+export async function loadCachedDoc(docId: DocId): Promise<string | null> {
+  try {
+    return await AsyncStorage.getItem(`${DOC_CACHE_PREFIX}${docId}`)
+  } catch {
+    return null
+  }
+}
+
+export async function fetchLiveDoc(doc: DocEntry): Promise<{ content: string; source: DocSource }> {
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 8000)
+    const res = await fetch(`${RAW_REPO_BASE}/${doc.sourcePath}?t=${Date.now()}`, {
+      signal: controller.signal,
+      headers: { Accept: 'text/plain, text/markdown' },
+    })
+    clearTimeout(timer)
+    if (res.ok) {
+      const text = await res.text()
+      if (text && text.trim().length > 0) {
+        try {
+          await AsyncStorage.setItem(`${DOC_CACHE_PREFIX}${doc.id}`, text)
+        } catch {
+          // Ignore storage quota errors cleanly.
+        }
+        return { content: text, source: 'live' }
+      }
+    }
+  } catch {
+    // Offline or timeout — fall back cleanly to cached or bundled doc.
+  }
+
+  const cached = await loadCachedDoc(doc.id)
+  if (cached) {
+    return { content: cached, source: 'cached' }
+  }
+  return { content: doc.content, source: 'bundled' }
 }
 
 export function filterDocs(query: string): DocEntry[] {
