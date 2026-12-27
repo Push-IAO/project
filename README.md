@@ -35,7 +35,7 @@ flowchart LR
 │   └── PULL_REQUEST_TEMPLATE.md
 ├── ARCHITECTURE.md       # Detailed system, backend, Redis/DB, CI/CD & frontend architecture
 ├── BACKEND_DECISIONS.md  # Backend issues/fixes log, benchmarks & unique design decisions
-├── METRICS.md            # Verified live test, native footprint & 200/100 / 300/100 simulator metrics
+├── METRICS.md            # Verified live test, native footprint & 100/100–1,200/100 simulator metrics
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
 ├── LICENSE
@@ -54,7 +54,7 @@ flowchart LR
 - **Live Health Probes**: `/q/health/live` (liveness) · `/q/health/ready` (Neon DB + Valkey `PONG`)
 - **Live Keep-Alive Cron (`*/10 min`)**: https://tomato-keepalive-worker.pushpakmjaiswal.workers.dev
 - **System Architecture & Planned Frontend**: [ARCHITECTURE.md](./ARCHITECTURE.md)
-- **Live Benchmarks & Metrics (`200/100`, `300/100`, native)**: [METRICS.md](./METRICS.md)
+- **Live Benchmarks & Metrics (`100/100`–`1,200/100`, native)**: [METRICS.md](./METRICS.md)
 - **Backend Issues, Fixes & Unique Decisions**: [BACKEND_DECISIONS.md](./BACKEND_DECISIONS.md)
 - **Backend API, SSE protocol & test guide**: [backend/README.md](./backend/README.md)
 - **Swagger UI**: `GET /docs`
@@ -66,7 +66,9 @@ flowchart LR
 ## Quick Highlights
 
 - **Order API & Idempotency**: `POST /api/orders` (`Idempotency-Key`), `GET /api/orders/{id}`, `POST /api/orders/{id}/status` (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancellation rules).
-- **Async Dispatch Worker**: Driven by bounded Redis Streams (`dispatch:orders`, `MAXLEN ~ 10000`, never inside the HTTP request) on a bounded virtual-thread pool with `V3` single live pending offer/order, pending-offer capacity reservation, `30s` offer TTL, `1s` deadline sweeper, retry ZSET, DLQ (`MAXLEN ~ 2000`), and expanding radii.
+- **Async Dispatch Worker**: Driven by bounded Redis Streams (`dispatch:orders`, `MAXLEN ~ 2000`, never inside the HTTP request) on a bounded virtual-thread pool with `V3` single live pending offer/order, pending-offer capacity reservation, `30s` offer TTL, `1s` deadline sweeper, `15s` idle-gated DB reconciler (skips DB/re-queueing when `0` riders are online, rolling cursor, `60s` cooldown, `1800s` max age), `NOGROUP` auto-recovery, retry ZSET, DLQ (`MAXLEN ~ 500`), and expanding radii.
+- **Safe Automatic Valkey Hygiene**: `@Scheduled(every = "60s")` `RedisHygieneService` checks `INFO memory` (`1` RTT, `0` DB queries) — softly trims streams at `>= 70%` and purges only disposable L1 cache keys (`idem:order:*`, `dispatch:tried:*`, offline/idle `rider:meta:*`) at `>= 85%`. Never invokes `FLUSHDB` or touches live coordination state.
+- **Verified Live Scale (Render Free `0.1 vCPU`, `512 MB`)**: Cleared cumulative **`100/100 → 1,200/100`** (`7,800` orders, **`7,794` delivered / `99.92%`**, **`0` errors**, **`0` double-booking**, **`0` over-capacity**, Valkey peak `4.84M / 25.00M`). See [METRICS.md](./METRICS.md).
 - **High-Frequency Rider Locations**: `POST /api/riders/{id}/location` (1-RTT Lua `PING_LOCATION` into Redis GEO/HASH/ZSET; 60s silence → offline; batched Postgres `unnest()` flush).
 - **Realtime Tracking (SSE)**: `GET /api/orders/{id}/track` (`Authorization: Bearer <jwt>` or `?token=<jwt>`).
 - **Signed Payment Webhooks**: `POST /api/payments/webhook` with `X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` (default eval secret: `whsec_aiopen_r2_test`); auto-accepts `PLACED → ACCEPTED` while keeping manual `ACCEPTED` idempotent (`200 OK`).

@@ -6,7 +6,7 @@ For architecture details see [ARCHITECTURE.md](./ARCHITECTURE.md); for root caus
 
 ---
 
-## 1. Load Simulator Progression (`200/100` → Native `50/50` → `300/100`)
+## 1. Load Simulator Progression (`200/100` → `300/100` → Live Render `1,200/100`)
 
 | Run | Target / Commit | Orders | Riders | Delivered | Errors | Double-Booking | Over-Capacity | Webhook p50 | Offers p50 | Elapsed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -276,7 +276,7 @@ Captured before single-tx webhooks, connection-free dispatch, `rider:pending_off
 | Native RAM (idle) | **`20.95 MiB`** | `512 MB` Render Free |
 | Native RAM (post-load) | **`72.82 MiB`** | `512 MB` Render Free |
 | Native graceful SIGTERM shutdown | **`2.6 s`** (`0.005 s` idle) | — |
-| Render Key Value (`Valkey 8.1.13`) RAM post-suite | **`1.50 MB`** | `25 MB` Free |
+| Render Key Value (`Valkey 8.1.13`) RAM post-suite | **`1.50 MB`** (`4.84M` peak across `7,800`-order ramp) | `25 MB` Free |
 | Render Key Value active clients post-suite | **`1`** (`28` peak during rolling deploy) | `50` max connections |
 | Idle background Redis commands (pre-cleanup) | **`~8.8M / month`** (`102` cmds / `30 s`) | Unlimited on Valkey (exceeds Upstash `500k`) |
 

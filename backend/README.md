@@ -89,7 +89,7 @@ X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
 
 ## Redis / Valkey vs. PostgreSQL Workload Split
 
-- **Valkey / Redis**: `GEO` (`riders:geo`), `HASH` (`rider:meta:{id}`, `rider:active_coords:{id}`), `ZSET` (`riders:heartbeat`, `dispatch:offer_deadlines`, `dispatch:retry`, `surge:demand:{cell}`), `SET` (`dispatch:tried:{orderId}`, `rider:pending_offers:{id}`, `riders:dirty`), `STREAM` (`dispatch:orders` `MAXLEN ~ 10000`, `dispatch:dlq` `MAXLEN ~ 2000`), Pub/Sub (`track:order:*`), and 1-RTT Lua scripts (`EVALSHA`).
+- **Valkey / Redis**: `GEO` (`riders:geo`), `HASH` (`rider:meta:{id}`, `rider:active_coords:{id}`), `ZSET` (`riders:heartbeat`, `dispatch:offer_deadlines`, `dispatch:retry_queue`, `surge:demand:{cell}`), `SET` (`dispatch:tried:{orderId}`, `rider:pending_offers:{id}`, `riders:dirty`), `STRING` (`dispatch:assigned:{orderId}`, `dispatch:reconcile_cooldown:{orderId}`, `idem:order:{actorId}:{key}`), `STREAM` (`dispatch:orders` `MAXLEN ~ 2000`, `dispatch:dlq` `MAXLEN ~ 500`), Pub/Sub (`track:order:*`), and 1-RTT Lua scripts (`EVALSHA`). Managed safely by `RedisHygieneService` (`60s` `INFO memory` guard — never `FLUSHDB`).
 - **PostgreSQL (Neon)**: Durable source of truth with application-assigned **UUIDv7** keys (`statement-batch-size=50`, `reWriteBatchedInserts=true`), partial unique indexes, and `orders`-first row locking.
 
 > **Flyway on Neon**: Apply `V1__init_schema.sql`, `V2__bonus_batching_and_surge.sql`, and `V3__unique_pending_offer_per_order.sql` using the **unpooled** Neon URL (already applied on `production` and `test`; keep `FLYWAY_MIGRATE_AT_START=false` on Render), then serve runtime traffic against the **pooled** URL.

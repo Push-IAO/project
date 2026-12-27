@@ -337,11 +337,13 @@ Registry source of truth: [RedisKeys.java](./backend/src/main/java/com/tomato/co
 Registry source of truth: [RedisScripts.java](./backend/src/main/java/com/tomato/config/RedisScripts.java). Every script runs in **1 network round trip** with zero TOCTOU race windows:
 
 1. `PING_LOCATION` — Writes GEO, heartbeat ZSET, dirty SET, and metadata HASH atomically; returns `-1` on cold miss only.
-2. `RESERVE_RIDER_OFFER` — Checks unassigned + untried + online + fresh + `< capacity`, then records tried/deadline/offer lock atomically.
+2. `RESERVE_RIDER_OFFER` — Checks unassigned + untried + online + fresh + `(active + pending) < capacity`, then records tried/deadline/offer/pending reservation atomically.
 3. `COMMIT_OFFER_ACCEPT` — Sets `dispatch:assigned`, increments `active_orders`, clears deadline/offer lock, adds to `rider:active_orders`.
 4. `RELEASE_RIDER_SLOT` — Removes order from `rider:active_orders` and `rider:active_coords`, safely decrements `active_orders` (never below `0`).
-5. `EVICT_OFFLINE_RIDER` — Removes rider from GEO & heartbeat only if heartbeat score is still `<= cutoffMs` (prevents racing with a fresh ping).
+5. `EVICT_OFFLINE_RIDER` — Removes rider from GEO & heartbeat only if heartbeat score is still `<= cutoffMs` (prevents racing with a fresh ping) and shrinks `rider:meta` TTL to `300s` when `active_orders <= 0`.
 6. `RATE_LIMIT_CHECK` — Atomic `INCR` + `EXPIRE` + `TTL` self-healing counter.
+7. `SEED_RIDER_META_BATCH` — Seeds rider metadata hashes in 1 RTT per chunk (`100`/call) without pool fan-out.
+8. `BATCH_HGETALL` — Fetches multiple rider metadata hashes in 1 RTT per chunk (`100`/call, 1 Redis connection).
 
 ---
 
@@ -351,7 +353,7 @@ Registry source of truth: [RedisScripts.java](./backend/src/main/java/com/tomato
   - Multi-stage build on `ubi10-quarkus-mandrel-builder-image:jdk-25` → `ubi10-quarkus-micro-image:2.0` (`227 MB` final image, non-root UID `1001`).
   - Build flags: `-O2` (configurable via `NATIVE_OPT_LEVEL`), `-R:MaxHeapSize=256m`, `-R:MinHeapSize=64m`, `--initialize-at-run-time=com.tomato.utils.UuidV7`, `-Dio.netty.maxDirectMemory=67108864`.
 - **Backend CI/CD ([ci-native-docker.yml](./.github/workflows/ci-native-docker.yml))**:
-  - Job 1: `Unit Tests (JDK 25)` — runs `50` unit tests on every push/PR touching `backend/**`.
+  - Job 1: `Unit Tests (JDK 25)` — runs `71` unit tests on every push/PR touching `backend/**`.
   - Job 2: `Build, Verify & Push Native Image` (`timeout-minutes: 25`) — BuildKit `.m2` cache mount, `NATIVE_BUILD_XMX=8g`, GHA cache `mode=min`, starts an ephemeral `redis:8-alpine` + `512 MB` native container verifying `/q/health/live`, `/q/health/ready` (`PONG`), `/q/openapi`, `/docs/`, `401` JSON reflection, memory usage, and clean SIGTERM logs before pushing to Docker Hub (`:latest` and `:<short-sha>`).
 - **Connection Pool Safety on Render Key Value Free (`50` max connections)**:
   - `REDIS_MAX_POOL_SIZE=12` (with `2` Pub/Sub/overhead connections) → during zero-downtime rolling deploys, `2 × (12 + 2) = 28 << 50`.
@@ -376,11 +378,13 @@ Registry source of truth: [RedisScripts.java](./backend/src/main/java/com/tomato
 | **Double-booking lock** | Redis Lua + `orders`-first SQL lock + partial unique index | Distributed Redlock only | Survives Redis restarts; database invariants remain absolute truth |
 | **AI resilience** | Zero-dependency `AiCallGuard` + deterministic fallback | Heavy resilience framework / unguarded LLM calls | Zero native-image bloat, fast `10s` timeout, protects quota on `429` |
 | **Keep-alive** | Cloudflare Worker `*/10` min → `/q/health/live` | Pinging `/q/health/ready` | Keeps Render awake without waking Neon or opening idle Redis connections |
-| **Frontend hosting (planned)** | SolidJS static SPA on GitHub Pages | SSR Node server on Render | Free, fast global CDN, independent deploy lifecycle |
+| **Frontend hosting** | SolidJS static SPA on GitHub Pages | SSR Node server on Render | Free, fast global CDN, independent deploy lifecycle |
 
 ---
 
 ## 8. Path Beyond Free Tier (50k+ Orders/Day Scale-Up)
+
+*The single-node Render Free native image (`0.1 vCPU`, `512 MB`) already cleared `1,000/100` (`4.30 orders/s` = `~371,500 orders/day` flat ceiling, `~93k–124k orders/day` with 3–4× peak headroom) with `0` errors. Beyond free-tier limits:*
 
 1. **Multi-replica backend**: Already stateless — Redis Pub/Sub fans SSE events across pods, Redis Streams load-balance dispatch workers across consumer names, and Postgres partial unique indexes enforce correctness globally.
 2. **Database & Valkey tiers**: Move Neon to always-on compute with read replicas for ops analytics, and upgrade Valkey memory/connection limits with AOF/RDB persistence enabled.
